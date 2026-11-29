@@ -159,7 +159,7 @@ void dump_array_json(keel::String& out, const keel::matfile::MatArray& a) {
 }
 
 keel::i32 cli_inspect(keel::StringRef path) {
-    auto res = keel::matfile::mat_read_file(path);
+    auto res = keel::matfile::read_file(path);
     if (!res.is_ok()) {
         keel::eprintln("mat_read_file failed");
         return 2;
@@ -300,7 +300,7 @@ keel::i32 cli_generate(keel::StringRef ver_str, keel::StringRef out_path) {
 
     MatWriteOptions wopts;
     wopts.version = ver;
-    const keel::Error err = mat_write_file(out_path, keel::ArrayRef<MatVar>(vars.data(), vars.size()), wopts);
+    const keel::Error err = write_file(out_path, keel::ArrayRef<MatVar>(vars.data(), vars.size()), wopts);
     return err.is_ok() ? 0 : 2;
 }
 
@@ -315,8 +315,8 @@ keel::i32 cli_fuzz_dir(keel::StringRef dir_path) {
         auto raw = keel::fs_read_file(e.full_path);
         if (raw.is_ok()) {
             const auto ref = keel::ArrayRef<keel::u8>(raw.value().data(), raw.value().size());
-            (void)keel::matfile::mat_detect_version(ref);
-            (void)keel::matfile::mat_decode(ref, ropts);
+            (void)keel::matfile::detect_version(ref);
+            (void)keel::matfile::decode(ref, ropts);
             ++count;
         }
         return true;
@@ -430,14 +430,14 @@ void test_matfile5_roundtrip(keel::matfile::MatVersion ver) {
 
     keel::matfile::MatWriteOptions wopts;
     wopts.version = ver;
-    auto enc = keel::matfile::mat_encode(keel::ArrayRef<keel::matfile::MatVar>(vars.data(), vars.size()), wopts);
+    auto enc = keel::matfile::encode(keel::ArrayRef<keel::matfile::MatVar>(vars.data(), vars.size()), wopts);
     CHECK(enc.is_ok());
     if (!enc.is_ok()) return;
 
-    auto det = keel::matfile::mat_detect_version(keel::ArrayRef<keel::u8>(enc.value().data(), enc.value().size()));
+    auto det = keel::matfile::detect_version(keel::ArrayRef<keel::u8>(enc.value().data(), enc.value().size()));
     CHECK(det.has_value() && det.value() == ver);
 
-    auto dec = keel::matfile::mat_decode(keel::ArrayRef<keel::u8>(enc.value().data(), enc.value().size()));
+    auto dec = keel::matfile::decode(keel::ArrayRef<keel::u8>(enc.value().data(), enc.value().size()));
     CHECK(dec.is_ok());
     if (!dec.is_ok()) return;
 
@@ -455,6 +455,34 @@ void test_matfile5_roundtrip(keel::matfile::MatVersion ver) {
 
     const keel::matfile::MatArray* cx = file.find("cx");
     CHECK(cx != nullptr && cx->is_complex && cx->as_f64()[1] == -3.5 && cx->imag_f64()[1] == 0.5);
+    if (cx != nullptr) {
+        auto cx_vec = cx->to_c64();
+        CHECK(cx_vec.is_ok() && cx_vec.value().size() == 4u);
+        CHECK(cx_vec.value()[0].real() == 1.0 && cx_vec.value()[0].imag() == 2.0);
+        CHECK(cx_vec.value()[1].real() == -3.5 && cx_vec.value()[1].imag() == 0.5);
+    }
+
+    // Verify from_c32 / to_c32 round-trip
+    {
+        const keel::usize d32[2] = {1u, 2u};
+        const keel::c32 c32_vals[2] = {{1.25f, -2.5f}, {3.75f, 0.5f}};
+        keel::Array<keel::matfile::MatVar> c32_vars;
+        c32_vars.push_back(keel::matfile::MatVar(
+            keel::String::from("cx32"),
+            keel::matfile::MatArray::from_c32(d32, c32_vals)));
+        auto enc32 = keel::matfile::encode(c32_vars, wopts);
+        CHECK(enc32.is_ok());
+        auto dec32 = keel::matfile::decode(*enc32);
+        CHECK(dec32.is_ok());
+        const keel::matfile::MatArray* cx32 = dec32.value().find("cx32");
+        CHECK(cx32 != nullptr && cx32->is_complex && cx32->kind == keel::matfile::MatClass::Single);
+        if (cx32 != nullptr) {
+            auto out32 = cx32->to_c32();
+            CHECK(out32.is_ok() && out32.value().size() == 2u);
+            CHECK(out32.value()[0].real() == 1.25f && out32.value()[0].imag() == -2.5f);
+            CHECK(out32.value()[1].real() == 3.75f && out32.value()[1].imag() == 0.5f);
+        }
+    }
 
     const keel::matfile::MatArray* i64v = file.find("i64v");
     CHECK(i64v != nullptr && i64v->kind == keel::matfile::MatClass::Int64 && i64v->as_i64()[0] == -9000000000000LL);
@@ -511,11 +539,11 @@ void test_matfile4_roundtrip() {
 
     keel::matfile::MatWriteOptions wopts;
     wopts.version = keel::matfile::MatVersion::V4;
-    auto enc = keel::matfile::mat_encode(keel::ArrayRef<keel::matfile::MatVar>(vars.data(), vars.size()), wopts);
+    auto enc = keel::matfile::encode(keel::ArrayRef<keel::matfile::MatVar>(vars.data(), vars.size()), wopts);
     CHECK(enc.is_ok());
     if (!enc.is_ok()) return;
 
-    auto dec = keel::matfile::mat_decode(keel::ArrayRef<keel::u8>(enc.value().data(), enc.value().size()));
+    auto dec = keel::matfile::decode(keel::ArrayRef<keel::u8>(enc.value().data(), enc.value().size()));
     CHECK(dec.is_ok());
     if (!dec.is_ok()) return;
 
@@ -561,7 +589,7 @@ void test_big_endian_and_file_io() {
     push_u32_be(bytes, keel::as<keel::u32>(inner.size()));
     bytes.append(keel::ArrayRef<keel::u8>(inner.data(), inner.size()));
 
-    auto dec = keel::matfile::mat_decode(keel::ArrayRef<keel::u8>(bytes.data(), bytes.size()));
+    auto dec = keel::matfile::decode(keel::ArrayRef<keel::u8>(bytes.data(), bytes.size()));
     CHECK(dec.is_ok());
     if (dec.is_ok()) {
         CHECK(dec.value().big_endian);
@@ -582,9 +610,9 @@ void test_big_endian_and_file_io() {
         be4.push_back(0u);
         push_f64_be(be4, 11.25);
         push_f64_be(be4, -4.5);
-        auto det4 = keel::matfile::mat_detect_version(keel::ArrayRef<keel::u8>(be4));
+        auto det4 = keel::matfile::detect_version(keel::ArrayRef<keel::u8>(be4));
         CHECK(det4.has_value() && *det4 == keel::matfile::MatVersion::V4);
-        auto d4 = keel::matfile::mat_decode(keel::ArrayRef<keel::u8>(be4));
+        auto d4 = keel::matfile::decode(keel::ArrayRef<keel::u8>(be4));
         CHECK(d4.is_ok() && d4.value().big_endian);
         if (d4.is_ok()) {
             const auto* v = d4.value().find("x4");
@@ -603,9 +631,9 @@ void test_big_endian_and_file_io() {
         vars.push_back(keel::matfile::MatVar(keel::String::from("diskv"),
                                     keel::matfile::MatArray::from_f64(keel::ArrayRef<keel::usize>(d, 2),
                                                              keel::ArrayRef<keel::f64>(vals, 2))));
-        const keel::Error werr = keel::matfile::mat_write_file(path, keel::ArrayRef<keel::matfile::MatVar>(vars.data(), vars.size()));
+        const keel::Error werr = keel::matfile::write_file(path, keel::ArrayRef<keel::matfile::MatVar>(vars.data(), vars.size()));
         CHECK(werr.is_ok());
-        auto rd = keel::matfile::mat_read_file(path);
+        auto rd = keel::matfile::read_file(path);
         CHECK(rd.is_ok());
         if (rd.is_ok()) {
             const keel::matfile::MatArray* dv = rd.value().find("diskv");
@@ -623,7 +651,7 @@ void test_malformed_and_safety_guards() {
         bytes[127] = keel::as<keel::u8>('M');
         const keel::u8 tag[8] = {0x0E, 0x00, 0x00, 0x00, 0xFC, 0xFF, 0xFF, 0xFF};
         bytes.append(keel::ArrayRef<keel::u8>(tag, 8));
-        auto res = keel::matfile::mat_decode(keel::ArrayRef<keel::u8>(bytes.data(), bytes.size()));
+        auto res = keel::matfile::decode(keel::ArrayRef<keel::u8>(bytes.data(), bytes.size()));
         CHECK(!res.is_ok());
     }
 
@@ -635,7 +663,7 @@ void test_malformed_and_safety_guards() {
         // SDEF: type=14 (miMATRIX), byte_count=4 in upper 16 bits -> 0x0004000E
         const keel::u8 sdef[8] = {0x0E, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00};
         bytes.append(keel::ArrayRef<keel::u8>(sdef, 8));
-        auto res = keel::matfile::mat_decode(keel::ArrayRef<keel::u8>(bytes.data(), bytes.size()));
+        auto res = keel::matfile::decode(keel::ArrayRef<keel::u8>(bytes.data(), bytes.size()));
         CHECK(!res.is_ok());
     }
 
@@ -643,7 +671,7 @@ void test_malformed_and_safety_guards() {
     {
         const keel::u8 png_sig[24] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A,
                                       0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 1, 0, 0, 0, 1};
-        CHECK(!keel::matfile::mat_detect_version(keel::ArrayRef<keel::u8>(png_sig, 24)).has_value());
+        CHECK(!keel::matfile::detect_version(keel::ArrayRef<keel::u8>(png_sig, 24)).has_value());
     }
 
     // 4. MAT4 missing NUL terminator in variable name
@@ -656,7 +684,7 @@ void test_malformed_and_safety_guards() {
         bytes[21] = 'b';
         bytes[22] = 'c';
         bytes[23] = 'd';
-        auto res = keel::matfile::mat_decode(keel::ArrayRef<keel::u8>(bytes.data(), bytes.size()));
+        auto res = keel::matfile::decode(keel::ArrayRef<keel::u8>(bytes.data(), bytes.size()));
         CHECK(!res.is_ok());
     }
 
@@ -666,12 +694,12 @@ void test_malformed_and_safety_guards() {
         const keel::usize d[2] = {1, 2000};
         keel::matfile::MatArray zeros = keel::matfile::MatArray::make_dense(keel::matfile::MatClass::Double, keel::ArrayRef<keel::usize>(d, 2));
         vars.push_back(keel::matfile::MatVar(keel::String::from("big"), keel::move(zeros)));
-        auto enc = keel::matfile::mat_encode(keel::ArrayRef<keel::matfile::MatVar>(vars.data(), vars.size()));
+        auto enc = keel::matfile::encode(keel::ArrayRef<keel::matfile::MatVar>(vars.data(), vars.size()));
         CHECK(enc.is_ok());
         if (enc.is_ok()) {
             keel::matfile::MatReadOptions ropts;
             ropts.max_decompress_bytes = 512;
-            auto dec = keel::matfile::mat_decode(keel::ArrayRef<keel::u8>(enc.value().data(), enc.value().size()), ropts);
+            auto dec = keel::matfile::decode(keel::ArrayRef<keel::u8>(enc.value().data(), enc.value().size()), ropts);
             CHECK(!dec.is_ok());
         }
     }

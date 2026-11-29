@@ -48,7 +48,7 @@ inline constexpr usize kDefaultMaxMatNestingDepth = 64;
 inline constexpr usize kDefaultMaxMatRank = 32;
 
 /// Element byte width for dense classes (returns 0 for Cell/Struct/Object/Sparse).
-[[nodiscard]] constexpr usize mat_class_element_bytes(MatClass kind) noexcept {
+[[nodiscard]] constexpr usize class_element_bytes(MatClass kind) noexcept {
     switch (kind) {
         case MatClass::Double:
         case MatClass::Int64:
@@ -75,7 +75,7 @@ inline constexpr usize kDefaultMaxMatRank = 32;
     return 0;
 }
 
-[[nodiscard]] constexpr bool mat_class_is_numeric(MatClass kind) noexcept {
+[[nodiscard]] constexpr bool class_is_numeric(MatClass kind) noexcept {
     switch (kind) {
         case MatClass::Double:
         case MatClass::Single:
@@ -121,70 +121,78 @@ struct MatArray {
     [[nodiscard]] usize rows() const noexcept { return dims.size() >= 1 ? dims[0] : 0; }
     [[nodiscard]] usize cols() const noexcept { return dims.size() >= 2 ? dims[1] : (dims.size() == 1 ? 1 : 0); }
     [[nodiscard]] usize numel() const noexcept;
-    [[nodiscard]] bool is_numeric() const noexcept { return mat_class_is_numeric(kind); }
+    [[nodiscard]] bool is_numeric() const noexcept { return class_is_numeric(kind); }
     [[nodiscard]] bool is_empty() const noexcept { return numel() == 0; }
 
     // Typed views over dense real/value buffer `data`.
-    [[nodiscard]] ArrayRef<f64> as_f64() const noexcept;
-    [[nodiscard]] MutArrayRef<f64> as_f64_mut() noexcept;
-    [[nodiscard]] ArrayRef<f32> as_f32() const noexcept;
-    [[nodiscard]] MutArrayRef<f32> as_f32_mut() noexcept;
-    [[nodiscard]] ArrayRef<i8> as_i8() const noexcept;
-    [[nodiscard]] ArrayRef<u8> as_u8() const noexcept;
-    [[nodiscard]] ArrayRef<i16> as_i16() const noexcept;
-    [[nodiscard]] ArrayRef<u16> as_u16() const noexcept;
-    [[nodiscard]] ArrayRef<i32> as_i32() const noexcept;
-    [[nodiscard]] ArrayRef<u32> as_u32() const noexcept;
-    [[nodiscard]] ArrayRef<i64> as_i64() const noexcept;
-    [[nodiscard]] ArrayRef<u64> as_u64() const noexcept;
-    [[nodiscard]] ArrayRef<u8> as_logical() const noexcept;
-    [[nodiscard]] ArrayRef<u16> as_utf16() const noexcept;
+    [[nodiscard]] ArrayRef<f64> as_f64() const noexcept KEEL_LIFETIMEBOUND;
+    [[nodiscard]] MutArrayRef<f64> as_f64_mut() noexcept KEEL_LIFETIMEBOUND;
+    [[nodiscard]] ArrayRef<f32> as_f32() const noexcept KEEL_LIFETIMEBOUND;
+    [[nodiscard]] MutArrayRef<f32> as_f32_mut() noexcept KEEL_LIFETIMEBOUND;
+    [[nodiscard]] ArrayRef<i8> as_i8() const noexcept KEEL_LIFETIMEBOUND;
+    [[nodiscard]] ArrayRef<u8> as_u8() const noexcept KEEL_LIFETIMEBOUND;
+    [[nodiscard]] ArrayRef<i16> as_i16() const noexcept KEEL_LIFETIMEBOUND;
+    [[nodiscard]] ArrayRef<u16> as_u16() const noexcept KEEL_LIFETIMEBOUND;
+    [[nodiscard]] ArrayRef<i32> as_i32() const noexcept KEEL_LIFETIMEBOUND;
+    [[nodiscard]] ArrayRef<u32> as_u32() const noexcept KEEL_LIFETIMEBOUND;
+    [[nodiscard]] ArrayRef<i64> as_i64() const noexcept KEEL_LIFETIMEBOUND;
+    [[nodiscard]] ArrayRef<u64> as_u64() const noexcept KEEL_LIFETIMEBOUND;
+    [[nodiscard]] ArrayRef<u8> as_logical() const noexcept KEEL_LIFETIMEBOUND;
+    [[nodiscard]] ArrayRef<u16> as_utf16() const noexcept KEEL_LIFETIMEBOUND;
 
     // Typed views over dense imaginary buffer `imag_data` (valid when `is_complex == true`).
-    [[nodiscard]] ArrayRef<f64> imag_f64() const noexcept;
-    [[nodiscard]] MutArrayRef<f64> imag_f64_mut() noexcept;
-    [[nodiscard]] ArrayRef<f32> imag_f32() const noexcept;
-    [[nodiscard]] MutArrayRef<f32> imag_f32_mut() noexcept;
+    [[nodiscard]] ArrayRef<f64> imag_f64() const noexcept KEEL_LIFETIMEBOUND;
+    [[nodiscard]] MutArrayRef<f64> imag_f64_mut() noexcept KEEL_LIFETIMEBOUND;
+    [[nodiscard]] ArrayRef<f32> imag_f32() const noexcept KEEL_LIFETIMEBOUND;
+    [[nodiscard]] MutArrayRef<f32> imag_f32_mut() noexcept KEEL_LIFETIMEBOUND;
+
+    // Interleaved complex extraction from split real/imag MAT planes.
+    [[nodiscard]] Error to_c64_into(MutArrayRef<c64> out) const noexcept;
+    [[nodiscard]] Result<Array<c64>> to_c64(Allocator* alloc = nullptr) const;
+    [[nodiscard]] Error to_c32_into(MutArrayRef<c32> out) const noexcept;
+    [[nodiscard]] Result<Array<c32>> to_c32(Allocator* alloc = nullptr) const;
 
     /// Convert `MatClass::Char` (UTF-16 code units) to an ASCII/Latin-1 byte string.
-    [[nodiscard]] String to_ascii(Allocator* alloc = nullptr) const noexcept;
+    [[nodiscard]] String to_ascii(Allocator* alloc = nullptr) const;
 
     /// Convert `MatClass::Char` (UTF-16 code units) to a UTF-8 string.
-    [[nodiscard]] String to_utf8(Allocator* alloc = nullptr) const noexcept;
+    [[nodiscard]] String to_utf8(Allocator* alloc = nullptr) const;
 
     // Composite accessors (Cell / Struct / Object).
     [[nodiscard]] usize num_cells() const noexcept;
-    [[nodiscard]] const MatArray* cell(usize idx) const noexcept;
-    [[nodiscard]] MatArray* cell_mut(usize idx) noexcept;
+    [[nodiscard]] const MatArray* cell(usize idx) const noexcept KEEL_LIFETIMEBOUND;
+    [[nodiscard]] MatArray* cell_mut(usize idx) noexcept KEEL_LIFETIMEBOUND;
 
-    [[nodiscard]] StringRef object_class_name() const noexcept;
+    [[nodiscard]] StringRef object_class_name() const noexcept KEEL_LIFETIMEBOUND;
     [[nodiscard]] usize num_fields() const noexcept;
-    [[nodiscard]] ArrayRef<String> field_names() const noexcept;
+    [[nodiscard]] ArrayRef<String> field_names() const noexcept KEEL_LIFETIMEBOUND;
     [[nodiscard]] Optional<usize> find_field(StringRef name) const noexcept;
-    [[nodiscard]] const MatArray* field(usize elem_idx, usize field_idx) const noexcept;
-    [[nodiscard]] MatArray* field_mut(usize elem_idx, usize field_idx) noexcept;
-    [[nodiscard]] const MatArray* field(StringRef name, usize elem_idx = 0) const noexcept;
+    [[nodiscard]] const MatArray* field(usize elem_idx, usize field_idx) const noexcept KEEL_LIFETIMEBOUND;
+    [[nodiscard]] MatArray* field_mut(usize elem_idx, usize field_idx) noexcept KEEL_LIFETIMEBOUND;
+    [[nodiscard]] const MatArray* field(StringRef name, usize elem_idx = 0) const noexcept KEEL_LIFETIMEBOUND;
 
     // Factories.
     [[nodiscard]] static MatArray make_dense(MatClass kind, ArrayRef<usize> dims, bool complex = false,
-                                             Allocator* alloc = nullptr) noexcept;
+                                             Allocator* alloc = nullptr);
     [[nodiscard]] static MatArray from_f64(ArrayRef<usize> dims, ArrayRef<f64> vals,
-                                           Allocator* alloc = nullptr) noexcept;
+                                           Allocator* alloc = nullptr);
     [[nodiscard]] static MatArray from_c64(ArrayRef<usize> dims, ArrayRef<c64> vals,
-                                           Allocator* alloc = nullptr) noexcept;
+                                           Allocator* alloc = nullptr);
     [[nodiscard]] static MatArray from_f32(ArrayRef<usize> dims, ArrayRef<f32> vals,
-                                           Allocator* alloc = nullptr) noexcept;
+                                           Allocator* alloc = nullptr);
+    [[nodiscard]] static MatArray from_c32(ArrayRef<usize> dims, ArrayRef<c32> vals,
+                                           Allocator* alloc = nullptr);
     [[nodiscard]] static MatArray from_logical(ArrayRef<usize> dims, ArrayRef<u8> vals,
-                                               Allocator* alloc = nullptr) noexcept;
+                                               Allocator* alloc = nullptr);
     [[nodiscard]] static MatArray from_ascii(ArrayRef<usize> dims, StringRef chars,
-                                             Allocator* alloc = nullptr) noexcept;
-    [[nodiscard]] static MatArray from_string(StringRef str, Allocator* alloc = nullptr) noexcept;
-    [[nodiscard]] static MatArray from_utf8(StringRef utf8_str, Allocator* alloc = nullptr) noexcept;
-    [[nodiscard]] static MatArray make_cell(ArrayRef<usize> dims, Allocator* alloc = nullptr) noexcept;
+                                             Allocator* alloc = nullptr);
+    [[nodiscard]] static MatArray from_string(StringRef str, Allocator* alloc = nullptr);
+    [[nodiscard]] static MatArray from_utf8(StringRef utf8_str, Allocator* alloc = nullptr);
+    [[nodiscard]] static MatArray make_cell(ArrayRef<usize> dims, Allocator* alloc = nullptr);
     [[nodiscard]] static MatArray make_struct(ArrayRef<usize> dims, ArrayRef<StringRef> field_names,
-                                              Allocator* alloc = nullptr) noexcept;
+                                              Allocator* alloc = nullptr);
     [[nodiscard]] static MatArray make_object(StringRef class_name, ArrayRef<usize> dims,
-                                              ArrayRef<StringRef> field_names, Allocator* alloc = nullptr) noexcept;
+                                              ArrayRef<StringRef> field_names, Allocator* alloc = nullptr);
 };
 
 /// Auxiliary storage for Cell, Struct, Object, and Sparse `MatArray` instances.
@@ -218,8 +226,8 @@ struct MatFile {
 
     explicit MatFile(Allocator* alloc = nullptr) noexcept : header_text(alloc), vars(alloc) {}
 
-    [[nodiscard]] const MatArray* find(StringRef name) const noexcept;
-    [[nodiscard]] MatArray* find_mut(StringRef name) noexcept;
+    [[nodiscard]] const MatArray* find(StringRef name) const noexcept KEEL_LIFETIMEBOUND;
+    [[nodiscard]] MatArray* find_mut(StringRef name) noexcept KEEL_LIFETIMEBOUND;
 };
 
 // ============================================================================
@@ -241,19 +249,19 @@ struct MatWriteOptions {
 };
 
 /// Inspect raw bytes and detect whether they look like a MAT Level-5 or Level-4 file.
-[[nodiscard]] Optional<MatVersion> mat_detect_version(ArrayRef<u8> bytes) noexcept;
+[[nodiscard]] Optional<MatVersion> detect_version(ByteRef bytes) noexcept;
 
 /// Decode a MAT Level-4 or Level-5 (v6/v7) binary buffer into a `MatFile`.
-[[nodiscard]] Result<MatFile> mat_decode(ArrayRef<u8> bytes, const MatReadOptions& opts = {}) noexcept;
+[[nodiscard]] Result<MatFile> decode(ByteRef bytes, const MatReadOptions& opts = {});
 
 /// Encode a list of named variables into a MAT binary buffer (v4, v6, or v7).
-[[nodiscard]] Result<Array<u8>> mat_encode(ArrayRef<MatVar> vars, const MatWriteOptions& opts = {}) noexcept;
+[[nodiscard]] Result<Array<u8>> encode(ArrayRef<MatVar> vars, const MatWriteOptions& opts = {});
 
 /// Read and decode a `.mat` file from disk via `keel::fs_read_file`.
-[[nodiscard]] Result<MatFile> mat_read_file(StringRef path, const MatReadOptions& opts = {}) noexcept;
+[[nodiscard]] Result<MatFile> read_file(StringRef path, const MatReadOptions& opts = {});
 
 /// Encode and write a `.mat` file to disk via `keel::fs_write_file`.
-[[nodiscard]] Error mat_write_file(StringRef path, ArrayRef<MatVar> vars,
-                                   const MatWriteOptions& opts = {}) noexcept;
+[[nodiscard]] Error write_file(StringRef path, ArrayRef<MatVar> vars,
+                               const MatWriteOptions& opts = {});
 
 } // namespace keel::matfile

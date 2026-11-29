@@ -79,7 +79,7 @@ inline Allocator* resolve_alloc(Allocator* alloc) noexcept {
     return true;
 }
 
-[[nodiscard]] Array<usize> normalize_dims(ArrayRef<usize> dims, Allocator* alloc) noexcept {
+[[nodiscard]] Array<usize> normalize_dims(ArrayRef<usize> dims, Allocator* alloc) {
     Array<usize> out(resolve_alloc(alloc));
     if (dims.empty()) {
         out.push_back(0);
@@ -107,7 +107,7 @@ template <typename IntT>
 }
 
 // Decodes UTF-8 bytes into UTF-16 code units (BMP + surrogate pairs, U+FFFD on invalid bytes).
-void decode_utf8_to_utf16(const u8* src, usize src_len, Array<u16>& out) noexcept {
+void decode_utf8_to_utf16(const u8* src, usize src_len, Array<u16>& out) {
     out.clear();
     usize i = 0;
     while (i < src_len) {
@@ -146,7 +146,7 @@ void decode_utf8_to_utf16(const u8* src, usize src_len, Array<u16>& out) noexcep
     }
 }
 
-void encode_utf16_to_utf8(ArrayRef<u16> u16s, String& out) noexcept {
+void encode_utf16_to_utf8(ArrayRef<u16> u16s, String& out) {
     usize i = 0;
     while (i < u16s.size()) {
         u32 cp = u16s[i++];
@@ -214,27 +214,27 @@ public:
 
     explicit MatWriter(Allocator* alloc = nullptr) noexcept : bytes(resolve_alloc(alloc)) {}
 
-    void write_u8(u8 v) noexcept { bytes.push_back(v); }
+    void write_u8(u8 v) { bytes.push_back(v); }
 
-    void write_u16_le(u16 v) noexcept {
+    void write_u16_le(u16 v) {
         bytes.push_back(as<u8>(v & 0xFFu));
         bytes.push_back(as<u8>((v >> 8) & 0xFFu));
     }
 
-    void write_u32_le(u32 v) noexcept {
+    void write_u32_le(u32 v) {
         bytes.push_back(as<u8>(v & 0xFFu));
         bytes.push_back(as<u8>((v >> 8) & 0xFFu));
         bytes.push_back(as<u8>((v >> 16) & 0xFFu));
         bytes.push_back(as<u8>((v >> 24) & 0xFFu));
     }
 
-    void write_bytes(const void* data, usize count) noexcept {
+    void write_bytes(const void* data, usize count) {
         if (count == 0 || data == nullptr) return;
         const auto* p = static_cast<const u8*>(data);
         bytes.append(ArrayRef<u8>(p, count));
     }
 
-    void write_tag(u32 type, const void* data, u32 byte_count) noexcept {
+    void write_tag(u32 type, const void* data, u32 byte_count) {
         if (byte_count > 0 && byte_count <= 4 && type != kMiCompressed && type != kMiMatrix) {
             const u32 tag = ((byte_count & 0xFFFFu) << 16) | (type & 0xFFFFu);
             write_u32_le(tag);
@@ -388,7 +388,7 @@ public:
 }
 
 [[nodiscard]] Error encode_mat5_matrix(MatWriter& mw, StringRef name, const MatArray& arr,
-                                       Allocator* scratch_alloc) noexcept {
+                                       Allocator* scratch_alloc) {
     MatWriter inner(scratch_alloc);
 
     // 1. Array Flags
@@ -579,8 +579,8 @@ public:
 }
 
 [[nodiscard]] Error decode_numeric_buffer(const MatReader& ir, const MatTag& tag, MatClass kind, usize n_elems,
-                                          Array<u8>& dst) noexcept {
-    const usize elem_sz = mat_class_element_bytes(kind);
+                                          Array<u8>& dst) {
+    const usize elem_sz = class_element_bytes(kind);
     usize total_bytes = 0;
     if (!checked_mul(n_elems, elem_sz, total_bytes)) return ErrorCode::OutOfRange;
     if (total_bytes == 0) {
@@ -707,10 +707,10 @@ public:
 
 [[nodiscard]] Result<MatVar> decode_mat5_matrix_payload(const u8* payload, usize byte_count, bool big_endian,
                                                         const MatReadOptions& opts, Allocator* alloc,
-                                                        usize depth) noexcept;
+                                                        usize depth);
 
 [[nodiscard]] Result<MatVar> decode_mat5_matrix(MatReader& mr, const MatReadOptions& opts, Allocator* alloc,
-                                                usize depth) noexcept {
+                                                usize depth) {
     if (depth > opts.max_nesting_depth) return ErrorCode::InvalidData;
 
     auto matrix_tag_res = mr.read_tag();
@@ -722,7 +722,7 @@ public:
 
 [[nodiscard]] Result<MatVar> decode_mat5_matrix_payload(const u8* payload, usize byte_count, bool big_endian,
                                                         const MatReadOptions& opts, Allocator* alloc,
-                                                        usize depth) noexcept {
+                                                        usize depth) {
     if (depth > opts.max_nesting_depth) return ErrorCode::InvalidData;
     if (payload == nullptr && byte_count > 0) return ErrorCode::InvalidData;
 
@@ -1000,8 +1000,8 @@ public:
 // MAT4 Codec
 // ============================================================================
 
-void write_mat4_plane_as_f64(MatWriter& mw, MatClass kind, const Array<u8>& src, usize n_elems) noexcept {
-    const usize elem_sz = mat_class_element_bytes(kind);
+void write_mat4_plane_as_f64(MatWriter& mw, MatClass kind, const Array<u8>& src, usize n_elems) {
+    const usize elem_sz = class_element_bytes(kind);
     const usize avail = (elem_sz > 0) ? (src.size() / elem_sz) : 0;
     for (usize i = 0; i < n_elems; ++i) {
         f64 v = 0.0;
@@ -1025,7 +1025,7 @@ void write_mat4_plane_as_f64(MatWriter& mw, MatClass kind, const Array<u8>& src,
     }
 }
 
-[[nodiscard]] Result<Array<u8>> encode_mat4(ArrayRef<MatVar> vars, Allocator* alloc) noexcept {
+[[nodiscard]] Result<Array<u8>> encode_mat4(ArrayRef<MatVar> vars, Allocator* alloc) {
     MatWriter mw(alloc);
     for (usize vi = 0; vi < vars.size(); ++vi) {
         const MatVar& entry = vars[vi];
@@ -1084,7 +1084,7 @@ void write_mat4_plane_as_f64(MatWriter& mw, MatClass kind, const Array<u8>& src,
                 write_mat4_plane_as_f64(mw, arr.kind, arr.imag_data, n_elems);
             }
         } else {
-            const usize elem_sz = mat_class_element_bytes(arr.kind);
+            const usize elem_sz = class_element_bytes(arr.kind);
             usize plane_bytes = 0;
             if (!checked_mul(n_elems, elem_sz, plane_bytes)) return ErrorCode::OutOfRange;
             if (arr.data.size() < plane_bytes) return ErrorCode::InvalidArgument;
@@ -1141,7 +1141,7 @@ void write_mat4_plane_as_f64(MatWriter& mw, MatClass kind, const Array<u8>& src,
     return false;
 }
 
-[[nodiscard]] Result<MatFile> decode_mat4(ArrayRef<u8> bytes, Allocator* alloc) noexcept {
+[[nodiscard]] Result<MatFile> decode_mat4(ArrayRef<u8> bytes, Allocator* alloc) {
     MatFile file(alloc);
     file.version = MatVersion::V4;
     file.big_endian = false;
@@ -1391,7 +1391,69 @@ MutArrayRef<f32> MatArray::imag_f32_mut() noexcept {
     return MutArrayRef<f32>(reinterpret_cast<f32*>(imag_data.data()), imag_data.size() / sizeof(f32));
 }
 
-String MatArray::to_ascii(Allocator* alloc) const noexcept {
+Error MatArray::to_c64_into(MutArrayRef<c64> out) const noexcept {
+    if (kind != MatClass::Double && kind != MatClass::Sparse) {
+        return ErrorCode::InvalidArgument;
+    }
+    const ArrayRef<f64> re = as_f64();
+    if (out.size() < re.size()) {
+        return ErrorCode::InvalidArgument;
+    }
+    if (is_complex) {
+        const ArrayRef<f64> im = imag_f64();
+        for (usize i = 0; i < re.size(); ++i) {
+            out[i] = c64(re[i], (i < im.size()) ? im[i] : 0.0);
+        }
+    } else {
+        for (usize i = 0; i < re.size(); ++i) {
+            out[i] = c64(re[i], 0.0);
+        }
+    }
+    return Error::ok();
+}
+
+Result<Array<c64>> MatArray::to_c64(Allocator* alloc) const {
+    if (kind != MatClass::Double && kind != MatClass::Sparse) {
+        return ErrorCode::InvalidArgument;
+    }
+    Allocator* dst_alloc = alloc ? alloc : data.allocator();
+    Array<c64> out(as_f64().size(), c64{}, dst_alloc);
+    KEEL_TRY(to_c64_into(out));
+    return out;
+}
+
+Error MatArray::to_c32_into(MutArrayRef<c32> out) const noexcept {
+    if (kind != MatClass::Single) {
+        return ErrorCode::InvalidArgument;
+    }
+    const ArrayRef<f32> re = as_f32();
+    if (out.size() < re.size()) {
+        return ErrorCode::InvalidArgument;
+    }
+    if (is_complex) {
+        const ArrayRef<f32> im = imag_f32();
+        for (usize i = 0; i < re.size(); ++i) {
+            out[i] = c32(re[i], (i < im.size()) ? im[i] : 0.0f);
+        }
+    } else {
+        for (usize i = 0; i < re.size(); ++i) {
+            out[i] = c32(re[i], 0.0f);
+        }
+    }
+    return Error::ok();
+}
+
+Result<Array<c32>> MatArray::to_c32(Allocator* alloc) const {
+    if (kind != MatClass::Single) {
+        return ErrorCode::InvalidArgument;
+    }
+    Allocator* dst_alloc = alloc ? alloc : data.allocator();
+    Array<c32> out(as_f32().size(), c32{}, dst_alloc);
+    KEEL_TRY(to_c32_into(out));
+    return out;
+}
+
+String MatArray::to_ascii(Allocator* alloc) const {
     const ArrayRef<u16> u16s = as_utf16();
     String out(resolve_alloc(alloc));
     out.reserve(u16s.size());
@@ -1401,7 +1463,7 @@ String MatArray::to_ascii(Allocator* alloc) const noexcept {
     return out;
 }
 
-String MatArray::to_utf8(Allocator* alloc) const noexcept {
+String MatArray::to_utf8(Allocator* alloc) const {
     const ArrayRef<u16> u16s = as_utf16();
     String out(resolve_alloc(alloc));
     out.reserve(u16s.size());
@@ -1468,13 +1530,13 @@ const MatArray* MatArray::field(StringRef name, usize elem_idx) const noexcept {
     return field(elem_idx, idx.value());
 }
 
-MatArray MatArray::make_dense(MatClass kind, ArrayRef<usize> dims, bool complex, Allocator* alloc) noexcept {
+MatArray MatArray::make_dense(MatClass kind, ArrayRef<usize> dims, bool complex, Allocator* alloc) {
     Allocator* a = resolve_alloc(alloc);
     MatArray arr(a);
     arr.kind = kind;
     arr.is_complex = complex;
     arr.dims = normalize_dims(dims, a);
-    const usize elem_sz = mat_class_element_bytes(kind);
+    const usize elem_sz = class_element_bytes(kind);
     const usize n = arr.numel();
     usize total_bytes = 0;
     if (checked_mul(n, elem_sz, total_bytes)) {
@@ -1484,14 +1546,14 @@ MatArray MatArray::make_dense(MatClass kind, ArrayRef<usize> dims, bool complex,
     return arr;
 }
 
-MatArray MatArray::from_f64(ArrayRef<usize> dims, ArrayRef<f64> vals, Allocator* alloc) noexcept {
+MatArray MatArray::from_f64(ArrayRef<usize> dims, ArrayRef<f64> vals, Allocator* alloc) {
     MatArray arr = make_dense(MatClass::Double, dims, false, alloc);
     const usize count = keel::min(arr.numel(), vals.size());
     if (count > 0) keel::mem_copy(arr.data.data(), vals.data(), count * sizeof(f64));
     return arr;
 }
 
-MatArray MatArray::from_c64(ArrayRef<usize> dims, ArrayRef<c64> vals, Allocator* alloc) noexcept {
+MatArray MatArray::from_c64(ArrayRef<usize> dims, ArrayRef<c64> vals, Allocator* alloc) {
     MatArray arr = make_dense(MatClass::Double, dims, true, alloc);
     const usize count = keel::min(arr.numel(), vals.size());
     MutArrayRef<f64> re = arr.as_f64_mut();
@@ -1503,21 +1565,33 @@ MatArray MatArray::from_c64(ArrayRef<usize> dims, ArrayRef<c64> vals, Allocator*
     return arr;
 }
 
-MatArray MatArray::from_f32(ArrayRef<usize> dims, ArrayRef<f32> vals, Allocator* alloc) noexcept {
+MatArray MatArray::from_f32(ArrayRef<usize> dims, ArrayRef<f32> vals, Allocator* alloc) {
     MatArray arr = make_dense(MatClass::Single, dims, false, alloc);
     const usize count = keel::min(arr.numel(), vals.size());
     if (count > 0) keel::mem_copy(arr.data.data(), vals.data(), count * sizeof(f32));
     return arr;
 }
 
-MatArray MatArray::from_logical(ArrayRef<usize> dims, ArrayRef<u8> vals, Allocator* alloc) noexcept {
+MatArray MatArray::from_c32(ArrayRef<usize> dims, ArrayRef<c32> vals, Allocator* alloc) {
+    MatArray arr = make_dense(MatClass::Single, dims, true, alloc);
+    const usize count = keel::min(arr.numel(), vals.size());
+    MutArrayRef<f32> re = arr.as_f32_mut();
+    MutArrayRef<f32> im = arr.imag_f32_mut();
+    for (usize i = 0; i < count; ++i) {
+        re[i] = vals[i].real();
+        im[i] = vals[i].imag();
+    }
+    return arr;
+}
+
+MatArray MatArray::from_logical(ArrayRef<usize> dims, ArrayRef<u8> vals, Allocator* alloc) {
     MatArray arr = make_dense(MatClass::Logical, dims, false, alloc);
     const usize count = keel::min(arr.numel(), vals.size());
     for (usize i = 0; i < count; ++i) arr.data[i] = (vals[i] != 0) ? u8{1} : u8{0};
     return arr;
 }
 
-MatArray MatArray::from_ascii(ArrayRef<usize> dims, StringRef chars, Allocator* alloc) noexcept {
+MatArray MatArray::from_ascii(ArrayRef<usize> dims, StringRef chars, Allocator* alloc) {
     MatArray arr = make_dense(MatClass::Char, dims, false, alloc);
     const usize count = keel::min(arr.numel(), chars.size());
     auto* dst = reinterpret_cast<u16*>(arr.data.data());
@@ -1525,12 +1599,12 @@ MatArray MatArray::from_ascii(ArrayRef<usize> dims, StringRef chars, Allocator* 
     return arr;
 }
 
-MatArray MatArray::from_string(StringRef str, Allocator* alloc) noexcept {
+MatArray MatArray::from_string(StringRef str, Allocator* alloc) {
     const usize d[2] = {str.empty() ? usize{0} : usize{1}, str.size()};
     return from_ascii(ArrayRef<usize>(d, 2), str, alloc);
 }
 
-MatArray MatArray::from_utf8(StringRef utf8_str, Allocator* alloc) noexcept {
+MatArray MatArray::from_utf8(StringRef utf8_str, Allocator* alloc) {
     Allocator* a = resolve_alloc(alloc);
     Array<u16> u16s(a);
     if (!utf8_str.empty()) {
@@ -1544,7 +1618,7 @@ MatArray MatArray::from_utf8(StringRef utf8_str, Allocator* alloc) noexcept {
     return arr;
 }
 
-MatArray MatArray::make_cell(ArrayRef<usize> dims, Allocator* alloc) noexcept {
+MatArray MatArray::make_cell(ArrayRef<usize> dims, Allocator* alloc) {
     Allocator* a = resolve_alloc(alloc);
     MatArray arr(a);
     arr.kind = MatClass::Cell;
@@ -1556,7 +1630,7 @@ MatArray MatArray::make_cell(ArrayRef<usize> dims, Allocator* alloc) noexcept {
     return arr;
 }
 
-MatArray MatArray::make_struct(ArrayRef<usize> dims, ArrayRef<StringRef> names, Allocator* alloc) noexcept {
+MatArray MatArray::make_struct(ArrayRef<usize> dims, ArrayRef<StringRef> names, Allocator* alloc) {
     Allocator* a = resolve_alloc(alloc);
     MatArray arr(a);
     arr.kind = MatClass::Struct;
@@ -1574,7 +1648,7 @@ MatArray MatArray::make_struct(ArrayRef<usize> dims, ArrayRef<StringRef> names, 
 }
 
 MatArray MatArray::make_object(StringRef class_name, ArrayRef<usize> dims, ArrayRef<StringRef> names,
-                               Allocator* alloc) noexcept {
+                               Allocator* alloc) {
     MatArray arr = make_struct(dims, names, alloc);
     arr.kind = MatClass::Object;
     arr.composite->class_name = String::from(class_name, resolve_alloc(alloc));
@@ -1599,7 +1673,7 @@ MatArray* MatFile::find_mut(StringRef name) noexcept {
 // Public Codec Entry Points
 // ============================================================================
 
-Optional<MatVersion> mat_detect_version(ArrayRef<u8> bytes) noexcept {
+Optional<MatVersion> detect_version(ByteRef bytes) noexcept {
     if (bytes.size() < 20) return {};
     if (bytes.size() >= 128 &&
         ((bytes[126] == as<u8>('I') && bytes[127] == as<u8>('M')) ||
@@ -1617,7 +1691,7 @@ Optional<MatVersion> mat_detect_version(ArrayRef<u8> bytes) noexcept {
     return {};
 }
 
-Result<MatFile> mat_decode(ArrayRef<u8> bytes, const MatReadOptions& opts) noexcept {
+Result<MatFile> decode(ByteRef bytes, const MatReadOptions& opts) {
     Allocator* alloc = resolve_alloc(opts.allocator);
     if (bytes.size() < 16) return ErrorCode::EndOfFile;
 
@@ -1678,7 +1752,7 @@ Result<MatFile> mat_decode(ArrayRef<u8> bytes, const MatReadOptions& opts) noexc
     return decode_mat4(bytes, alloc);
 }
 
-Result<Array<u8>> mat_encode(ArrayRef<MatVar> vars, const MatWriteOptions& opts) noexcept {
+Result<Array<u8>> encode(ArrayRef<MatVar> vars, const MatWriteOptions& opts) {
     Allocator* alloc = resolve_alloc(opts.allocator);
     if (opts.version == MatVersion::V4) {
         return encode_mat4(vars, alloc);
@@ -1720,22 +1794,22 @@ Result<Array<u8>> mat_encode(ArrayRef<MatVar> vars, const MatWriteOptions& opts)
     return keel::move(mw.bytes);
 }
 
-Result<MatFile> mat_read_file(StringRef path, const MatReadOptions& opts) noexcept {
+Result<MatFile> read_file(StringRef path, const MatReadOptions& opts) {
     Allocator* alloc = resolve_alloc(opts.allocator);
     ArenaTemp scratch = get_scratch(alloc);
     auto raw = fs_read_file(path, scratch.allocator());
     if (!raw.is_ok()) return raw.error();
-    return mat_decode(ArrayRef<u8>(raw.value().data(), raw.value().size()), opts);
+    return decode(ByteRef(raw.value().data(), raw.value().size()), opts);
 }
 
-Error mat_write_file(StringRef path, ArrayRef<MatVar> vars, const MatWriteOptions& opts) noexcept {
+Error write_file(StringRef path, ArrayRef<MatVar> vars, const MatWriteOptions& opts) {
     Allocator* alloc = resolve_alloc(opts.allocator);
     ArenaTemp scratch = get_scratch(alloc);
     MatWriteOptions enc_opts = opts;
     enc_opts.allocator = scratch.allocator();
-    auto encoded = mat_encode(vars, enc_opts);
+    auto encoded = encode(vars, enc_opts);
     if (!encoded.is_ok()) return encoded.error();
-    return fs_write_file(path, ArrayRef<u8>(encoded.value().data(), encoded.value().size()));
+    return fs_write_file(path, ByteRef(encoded.value().data(), encoded.value().size()));
 }
 
 } // namespace keel::matfile
