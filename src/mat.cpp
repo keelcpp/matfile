@@ -1426,32 +1426,40 @@ MatRef<f64> MatArray::as_mat_f64() const noexcept {
     if (kind != MatClass::Double) return {};
     const usize r = rows();
     const usize c = cols();
-    if (numel() != r * c) return {};
-    return MatRef<f64>(as_f64(), r, c);
+    if (r == 0 || c == 0 || numel() != r * c) return {};
+    const ArrayRef<f64> vals = as_f64();
+    if (vals.size() < r * c) return {};
+    return MatRef<f64>(vals, r, c);
 }
 
 MutMatRef<f64> MatArray::as_mat_f64_mut() noexcept {
     if (kind != MatClass::Double) return {};
     const usize r = rows();
     const usize c = cols();
-    if (numel() != r * c) return {};
-    return MutMatRef<f64>(as_f64_mut(), r, c);
+    if (r == 0 || c == 0 || numel() != r * c) return {};
+    const MutArrayRef<f64> vals = as_f64_mut();
+    if (vals.size() < r * c) return {};
+    return MutMatRef<f64>(vals, r, c);
 }
 
 MatRef<f32> MatArray::as_mat_f32() const noexcept {
     if (kind != MatClass::Single) return {};
     const usize r = rows();
     const usize c = cols();
-    if (numel() != r * c) return {};
-    return MatRef<f32>(as_f32(), r, c);
+    if (r == 0 || c == 0 || numel() != r * c) return {};
+    const ArrayRef<f32> vals = as_f32();
+    if (vals.size() < r * c) return {};
+    return MatRef<f32>(vals, r, c);
 }
 
 MutMatRef<f32> MatArray::as_mat_f32_mut() noexcept {
     if (kind != MatClass::Single) return {};
     const usize r = rows();
     const usize c = cols();
-    if (numel() != r * c) return {};
-    return MutMatRef<f32>(as_f32_mut(), r, c);
+    if (r == 0 || c == 0 || numel() != r * c) return {};
+    const MutArrayRef<f32> vals = as_f32_mut();
+    if (vals.size() < r * c) return {};
+    return MutMatRef<f32>(vals, r, c);
 }
 
 ArrayRef<f64> MatArray::imag_f64() const noexcept {
