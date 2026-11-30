@@ -446,16 +446,19 @@ void test_matfile5_roundtrip(keel::matfile::MatVersion ver) {
     CHECK(!file.big_endian);
     CHECK(file.vars.size() == vars.size());
 
-    const keel::matfile::MatArray* dbl = file.find("dbl");
-    CHECK(dbl != nullptr && dbl->kind == keel::matfile::MatClass::Double && dbl->rows() == 2 && dbl->cols() == 3);
+    auto dbl = file.find("dbl");
+    CHECK(dbl.has_value() && dbl->kind == keel::matfile::MatClass::Double && dbl->rows() == 2 && dbl->cols() == 3);
     CHECK(dbl->as_f64()[0] == 1.5 && dbl->as_f64()[5] == 99.125);
+    const keel::MatRef<keel::f64> dbl_mat = dbl->as_mat_f64();
+    CHECK(dbl_mat.rows() == 2 && dbl_mat.cols() == 3 && dbl_mat(0, 0) == 1.5 && dbl_mat(1, 2) == 99.125);
 
-    const keel::matfile::MatArray* nd3 = file.find("nd3");
-    CHECK(nd3 != nullptr && nd3->rank() == 3 && nd3->dims[2] == 2 && nd3->as_f32()[7] == 8.0f);
+    auto nd3 = file.find("nd3");
+    CHECK(nd3.has_value() && nd3->rank() == 3 && nd3->dims[2] == 2 && nd3->as_f32()[7] == 8.0f);
+    CHECK(nd3->as_mat_f32().empty());
 
-    const keel::matfile::MatArray* cx = file.find("cx");
-    CHECK(cx != nullptr && cx->is_complex && cx->as_f64()[1] == -3.5 && cx->imag_f64()[1] == 0.5);
-    if (cx != nullptr) {
+    auto cx = file.find("cx");
+    CHECK(cx.has_value() && cx->is_complex && cx->as_f64()[1] == -3.5 && cx->imag_f64()[1] == 0.5);
+    if (cx.has_value()) {
         auto cx_vec = cx->to_c64();
         CHECK(cx_vec.is_ok() && cx_vec.value().size() == 4u);
         CHECK(cx_vec.value()[0].real() == 1.0 && cx_vec.value()[0].imag() == 2.0);
@@ -474,9 +477,9 @@ void test_matfile5_roundtrip(keel::matfile::MatVersion ver) {
         CHECK(enc32.is_ok());
         auto dec32 = keel::matfile::decode(*enc32);
         CHECK(dec32.is_ok());
-        const keel::matfile::MatArray* cx32 = dec32.value().find("cx32");
-        CHECK(cx32 != nullptr && cx32->is_complex && cx32->kind == keel::matfile::MatClass::Single);
-        if (cx32 != nullptr) {
+        auto cx32 = dec32.value().find("cx32");
+        CHECK(cx32.has_value() && cx32->is_complex && cx32->kind == keel::matfile::MatClass::Single);
+        if (cx32.has_value()) {
             auto out32 = cx32->to_c32();
             CHECK(out32.is_ok() && out32.value().size() == 2u);
             CHECK(out32.value()[0].real() == 1.25f && out32.value()[0].imag() == -2.5f);
@@ -484,34 +487,34 @@ void test_matfile5_roundtrip(keel::matfile::MatVersion ver) {
         }
     }
 
-    const keel::matfile::MatArray* i64v = file.find("i64v");
-    CHECK(i64v != nullptr && i64v->kind == keel::matfile::MatClass::Int64 && i64v->as_i64()[0] == -9000000000000LL);
+    auto i64v = file.find("i64v");
+    CHECK(i64v.has_value() && i64v->kind == keel::matfile::MatClass::Int64 && i64v->as_i64()[0] == -9000000000000LL);
 
-    const keel::matfile::MatArray* flag = file.find("flag");
-    CHECK(flag != nullptr && flag->kind == keel::matfile::MatClass::Logical && flag->as_logical()[0] == 1 &&
+    auto flag = file.find("flag");
+    CHECK(flag.has_value() && flag->kind == keel::matfile::MatClass::Logical && flag->as_logical()[0] == 1 &&
           flag->as_logical()[1] == 0);
 
-    const keel::matfile::MatArray* txt = file.find("txt");
-    CHECK(txt != nullptr && txt->kind == keel::matfile::MatClass::Char && txt->to_ascii().as_ref() == "Hello, keel::matfile!");
+    auto txt = file.find("txt");
+    CHECK(txt.has_value() && txt->kind == keel::matfile::MatClass::Char && txt->to_ascii().as_ref() == "Hello, keel::matfile!");
 
-    const keel::matfile::MatArray* utxt = file.find("utxt");
+    auto utxt = file.find("utxt");
     const char expected_utf8[] = "\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82 \xF0\x9F\x9A\x80";
-    CHECK(utxt != nullptr && utxt->to_utf8().as_ref() == keel::StringRef(expected_utf8, sizeof(expected_utf8) - 1));
+    CHECK(utxt.has_value() && utxt->to_utf8().as_ref() == keel::StringRef(expected_utf8, sizeof(expected_utf8) - 1));
 
-    const keel::matfile::MatArray* c = file.find("c");
-    CHECK(c != nullptr && c->num_cells() == 2 && c->cell(0)->as_f64()[0] == 123.5 &&
+    auto c = file.find("c");
+    CHECK(c.has_value() && c->num_cells() == 2 && c->cell(0)->as_f64()[0] == 123.5 &&
           c->cell(1)->to_ascii().as_ref() == "nested");
 
-    const keel::matfile::MatArray* st = file.find("st");
-    CHECK(st != nullptr && st->num_fields() == 2 && st->field("alpha", 0)->as_f64()[0] == 10.0 &&
+    auto st = file.find("st");
+    CHECK(st.has_value() && st->num_fields() == 2 && st->field("alpha", 0)->as_f64()[0] == 10.0 &&
           st->field("beta", 1)->to_ascii().as_ref() == "row1");
 
-    const keel::matfile::MatArray* obj = file.find("obj");
-    CHECK(obj != nullptr && obj->kind == keel::matfile::MatClass::Object && obj->object_class_name() == "MyFilter" &&
+    auto obj = file.find("obj");
+    CHECK(obj.has_value() && obj->kind == keel::matfile::MatClass::Object && obj->object_class_name() == "MyFilter" &&
           obj->field("gain", 0)->as_f64()[0] == 2.5);
 
-    const keel::matfile::MatArray* sp = file.find("sp");
-    CHECK(sp != nullptr && sp->kind == keel::matfile::MatClass::Sparse && sp->composite && sp->composite->sparse_ir.size() == 2 &&
+    auto sp = file.find("sp");
+    CHECK(sp.has_value() && sp->kind == keel::matfile::MatClass::Sparse && sp->composite && sp->composite->sparse_ir.size() == 2 &&
           sp->composite->sparse_ir[1] == 2 && sp->as_f64()[1] == 20.0);
 }
 
@@ -593,8 +596,8 @@ void test_big_endian_and_file_io() {
     CHECK(dec.is_ok());
     if (dec.is_ok()) {
         CHECK(dec.value().big_endian);
-        const keel::matfile::MatArray* be = dec.value().find("be");
-        CHECK(be != nullptr && be->as_f64().size() == 2 && be->as_f64()[0] == 3.5 && be->as_f64()[1] == -7.25);
+        auto be = dec.value().find("be");
+        CHECK(be.has_value() && be->as_f64().size() == 2 && be->as_f64()[0] == 3.5 && be->as_f64()[1] == -7.25);
     }
 
     // Big-endian MAT4 file (m_type=1000 -> IEEE BE double)
@@ -615,8 +618,8 @@ void test_big_endian_and_file_io() {
         auto d4 = keel::matfile::decode(keel::ArrayRef<keel::u8>(be4));
         CHECK(d4.is_ok() && d4.value().big_endian);
         if (d4.is_ok()) {
-            const auto* v = d4.value().find("x4");
-            CHECK(v != nullptr && v->as_f64()[0] == 11.25 && v->as_f64()[1] == -4.5);
+            auto v = d4.value().find("x4");
+            CHECK(v.has_value() && v->as_f64()[0] == 11.25 && v->as_f64()[1] == -4.5);
         }
     }
 
@@ -636,8 +639,8 @@ void test_big_endian_and_file_io() {
         auto rd = keel::matfile::read_file(path);
         CHECK(rd.is_ok());
         if (rd.is_ok()) {
-            const keel::matfile::MatArray* dv = rd.value().find("diskv");
-            CHECK(dv != nullptr && dv->as_f64()[0] == 42.0 && dv->as_f64()[1] == -0.5);
+            auto dv = rd.value().find("diskv");
+            CHECK(dv.has_value() && dv->as_f64()[0] == 42.0 && dv->as_f64()[1] == -0.5);
         }
         (void)keel::fs_remove(path);
     }
