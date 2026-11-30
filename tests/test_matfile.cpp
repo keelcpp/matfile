@@ -81,7 +81,7 @@ void dump_array_json(keel::String& out, const keel::matfile::MatArray& a) {
     for (keel::usize i = 0; i < a.dims.size(); ++i) {
         if (i > 0) out.push_back(',');
         char buf[32];
-        const keel::usize n = keel::format_u64(buf, sizeof(buf), keel::as<keel::u64>(a.dims[i]));
+        const keel::usize n = keel::format_u64(keel::as<keel::u64>(a.dims[i]), buf, sizeof(buf));
         out.append(keel::StringRef(buf, n));
     }
     out.push_back(']');
@@ -123,7 +123,7 @@ void dump_array_json(keel::String& out, const keel::matfile::MatArray& a) {
             for (keel::usize i = 0; i < a.composite->sparse_ir.size(); ++i) {
                 if (i > 0) out.push_back(',');
                 char buf[32];
-                const keel::usize n = keel::format_u64(buf, sizeof(buf), a.composite->sparse_ir[i]);
+                const keel::usize n = keel::format_u64(a.composite->sparse_ir[i], buf, sizeof(buf));
                 out.append(keel::StringRef(buf, n));
             }
         }
@@ -132,7 +132,7 @@ void dump_array_json(keel::String& out, const keel::matfile::MatArray& a) {
             for (keel::usize i = 0; i < a.composite->sparse_jc.size(); ++i) {
                 if (i > 0) out.push_back(',');
                 char buf[32];
-                const keel::usize n = keel::format_u64(buf, sizeof(buf), a.composite->sparse_jc[i]);
+                const keel::usize n = keel::format_u64(a.composite->sparse_jc[i], buf, sizeof(buf));
                 out.append(keel::StringRef(buf, n));
             }
         }
@@ -168,7 +168,7 @@ keel::i32 cli_inspect(keel::StringRef path) {
     keel::String out;
     out.append("{\"version\":");
     char vbuf[16];
-    const keel::usize vn = keel::format_u64(vbuf, sizeof(vbuf), keel::as<keel::u64>(static_cast<keel::u8>(f.version)));
+    const keel::usize vn = keel::format_u64(keel::as<keel::u64>(static_cast<keel::u8>(f.version)), vbuf, sizeof(vbuf));
     out.append(keel::StringRef(vbuf, vn));
     out.append(",\"big_endian\":");
     out.append(f.big_endian ? "true" : "false");

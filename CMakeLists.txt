@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(keel_matfile VERSION 0.2.0 LANGUAGES CXX)
+project(keel_matfile VERSION 1.0.0 LANGUAGES CXX)
 
 option(KEEL_MATFILE_NO_EXCEPTIONS_RTTI "Compile keel_matfile without C++ exceptions and RTTI" OFF)
 option(KEEL_MATFILE_BUILD_TESTS "Build keel_matfile unit tests and header purity checks" ${PROJECT_IS_TOP_LEVEL})
@@ -18,7 +18,7 @@ if(NOT TARGET keel::keel)
     FetchContent_Declare(
         keel
         GIT_REPOSITORY https://github.com/keelcpp/keel.git
-        GIT_TAG        [main 09b2db0] Standardize keel core API 1.0  16 files changed, 202 insertions(+), 229 deletions(-) PUSHED keel -> 09b2db03456bb1ca0f59d2fdd08c4ba3b3ed7623 09b2db03456bb1ca0f59d2fdd08c4ba3b3ed7623
+        GIT_TAG        190d26cd7c07543d6b75b7e0275ae36bb18bc8d0
     )
     FetchContent_MakeAvailable(keel)
 endif()
@@ -40,7 +40,7 @@ if(NOT TARGET keel::compress)
     FetchContent_Declare(
         keel_compress
         GIT_REPOSITORY https://github.com/keelcpp/compress.git
-        GIT_TAG        [main 273b895] Standardize keel::compress API 1.0 and update upstream GIT_TAG  12 files changed, 265 insertions(+), 215 deletions(-) PUSHED compress -> 273b8958d01d76d3c3b9642117885f25607b1338 273b8958d01d76d3c3b9642117885f25607b1338
+        GIT_TAG        49ba4e99d7e3f8df375e43421276effa345ecb34
     )
     FetchContent_MakeAvailable(keel_compress)
 endif()
