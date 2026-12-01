@@ -168,7 +168,7 @@ keel::i32 cli_inspect(keel::StringRef path) {
     keel::String out;
     out.append("{\"version\":");
     char vbuf[16];
-    const keel::usize vn = keel::format_u64(keel::as<keel::u64>(static_cast<keel::u8>(f.version)), vbuf, sizeof(vbuf));
+    const keel::usize vn = keel::format_u64(keel::as<keel::u64>(keel::to_underlying(f.version)), vbuf, sizeof(vbuf));
     out.append(keel::StringRef(vbuf, vn));
     out.append(",\"big_endian\":");
     out.append(f.big_endian ? "true" : "false");
