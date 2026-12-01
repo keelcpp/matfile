@@ -190,6 +190,7 @@ keel::i32 cli_generate(keel::StringRef ver_str, keel::StringRef out_path) {
     if (ver_str == "v4") ver = MatVersion::V4;
     else if (ver_str == "v6") ver = MatVersion::V6;
     else if (ver_str == "v7") ver = MatVersion::V7;
+    else if (ver_str == "v73" || ver_str == "v7.3") ver = MatVersion::V73;
     else return 2;
 
     keel::Array<MatVar> vars;
@@ -708,6 +709,137 @@ void test_malformed_and_safety_guards() {
     }
 }
 
+void test_matfile73_edge_cases_and_file_io() {
+    using namespace keel::matfile;
+    keel::Array<MatVar> vars;
+
+    // 1. Empty shapes: 0x0, 0x5, 3x0x4, empty cell, empty struct with fields, 1x1 struct with 0 fields
+    {
+        const keel::usize d00[2] = {0u, 0u};
+        vars.push_back(MatVar(keel::String::from("e00"), MatArray::make_dense(MatClass::Double, d00)));
+
+        const keel::usize d05[2] = {0u, 5u};
+        vars.push_back(MatVar(keel::String::from("e05"), MatArray::make_dense(MatClass::Int16, d05)));
+
+        const keel::usize d304[3] = {3u, 0u, 4u};
+        vars.push_back(MatVar(keel::String::from("e304"), MatArray::make_dense(MatClass::Single, d304)));
+
+        vars.push_back(MatVar(keel::String::from("ecell"), MatArray::make_cell(d05)));
+
+        const keel::StringRef fns[2] = {"f1", "f2"};
+        vars.push_back(MatVar(keel::String::from("est"), MatArray::make_struct(d00, fns)));
+
+        const keel::usize d11[2] = {1u, 1u};
+        vars.push_back(MatVar(keel::String::from("st_nofld"), MatArray::make_struct(d11, {})));
+    }
+
+    // 2. Scalar 1x1 struct whose first field is a cell array (disambiguates scalar struct from multi-struct!)
+    {
+        const keel::usize d11[2] = {1u, 1u};
+        const keel::StringRef fns[2] = {"items", "tag"};
+        MatArray s1 = MatArray::make_struct(d11, fns);
+        const keel::usize dc[2] = {1u, 2u};
+        MatArray inner_c = MatArray::make_cell(dc);
+        const keel::f64 v9 = 9.5;
+        *inner_c.cell_mut(0u) = MatArray::from_f64(d11, keel::ArrayRef<const keel::f64>(&v9, 1u));
+        *inner_c.cell_mut(1u) = MatArray::from_string("ok");
+        *s1.field_mut(0u, 0u) = keel::move(inner_c);
+        *s1.field_mut(0u, 1u) = MatArray::from_string("scalar_struct");
+        vars.push_back(MatVar(keel::String::from("s_with_cell"), keel::move(s1)));
+    }
+
+    // 3. Empty sparse (3x5, nnz=0), logical sparse (2x2), and complex sparse (2x2)
+    {
+        MatArray sp0;
+        sp0.kind = MatClass::Sparse;
+        sp0.dims.push_back(3u);
+        sp0.dims.push_back(5u);
+        sp0.composite = keel::make_unique_in<MatComposite>(nullptr, nullptr);
+        for (keel::usize j = 0u; j <= 5u; ++j) sp0.composite->sparse_jc.push_back(0u);
+        vars.push_back(MatVar(keel::String::from("sp0"), keel::move(sp0)));
+
+        MatArray spL;
+        spL.kind = MatClass::Sparse;
+        spL.dims.push_back(2u);
+        spL.dims.push_back(2u);
+        spL.composite = keel::make_unique_in<MatComposite>(nullptr, nullptr);
+        spL.composite->sparse_nzmax = 1u;
+        spL.composite->sparse_ir.push_back(1u);
+        spL.composite->sparse_jc.push_back(0u);
+        spL.composite->sparse_jc.push_back(1u);
+        spL.composite->sparse_jc.push_back(1u);
+        spL.data.push_back(1u);
+        vars.push_back(MatVar(keel::String::from("spL"), keel::move(spL)));
+
+        MatArray spC;
+        spC.kind = MatClass::Sparse;
+        spC.is_complex = true;
+        spC.dims.push_back(2u);
+        spC.dims.push_back(2u);
+        spC.composite = keel::make_unique_in<MatComposite>(nullptr, nullptr);
+        spC.composite->sparse_nzmax = 1u;
+        spC.composite->sparse_ir.push_back(0u);
+        spC.composite->sparse_jc.push_back(0u);
+        spC.composite->sparse_jc.push_back(0u);
+        spC.composite->sparse_jc.push_back(1u);
+        const keel::f64 re = 3.25;
+        const keel::f64 im = -4.75;
+        spC.data.resize(8u);
+        spC.imag_data.resize(8u);
+        keel::mem_copy(spC.data.data(), &re, 8u);
+        keel::mem_copy(spC.imag_data.data(), &im, 8u);
+        vars.push_back(MatVar(keel::String::from("spC"), keel::move(spC)));
+    }
+
+    // 4. Large compressible matrix (200x50 double = 80,000 bytes raw) -> verifies Shuffle+Deflate chunking + decompression cap
+    {
+        const keel::usize dbig[2] = {200u, 50u};
+        MatArray big = MatArray::make_dense(MatClass::Double, dbig);
+        for (keel::usize i = 0u; i < 10000u; ++i) big.as_f64_mut()[i] = keel::as<keel::f64>(i % 7u) * 0.25;
+        vars.push_back(MatVar(keel::String::from("big73"), keel::move(big)));
+    }
+
+    MatWriteOptions wopts;
+    wopts.version = MatVersion::V73;
+    auto enc = encode(vars.as_ref(), wopts);
+    CHECK(enc.is_ok());
+    if (!enc.is_ok()) return;
+    CHECK(enc->size() < 60000u); // 10000 * 8 = 80000 bytes raw -> compressed file must be much smaller!
+
+    // Decompression cap guard on V73
+    {
+        MatReadOptions small_cap;
+        small_cap.max_decompress_bytes = 256u;
+        CHECK(!decode(enc->as_ref(), small_cap).is_ok());
+    }
+
+    // Disk streaming write_file + read_file
+    auto tmp_res = keel::fs_temp_dir();
+    CHECK(tmp_res.is_ok());
+    if (!tmp_res.is_ok()) return;
+    const keel::String path = keel::path_join(tmp_res.value(), "keel_matfile_v73_unit.mat");
+    CHECK(write_file(path, vars.as_ref(), wopts).is_ok());
+
+    auto rd = read_file(path);
+    CHECK(rd.is_ok());
+    if (rd.is_ok()) {
+        const MatFile& f = rd.value();
+        CHECK(f.version == MatVersion::V73);
+        CHECK(f.find("e00")->rows() == 0u && f.find("e00")->cols() == 0u);
+        CHECK(f.find("e05")->rows() == 0u && f.find("e05")->cols() == 5u && f.find("e05")->kind == MatClass::Int16);
+        CHECK(f.find("e304")->rank() == 3u && f.find("e304")->dims[0] == 3u && f.find("e304")->dims[1] == 0u && f.find("e304")->dims[2] == 4u);
+        CHECK(f.find("ecell")->kind == MatClass::Cell && f.find("ecell")->cols() == 5u && f.find("ecell")->is_empty());
+        CHECK(f.find("est")->kind == MatClass::Struct && f.find("est")->num_fields() == 2u && f.find("est")->is_empty());
+        CHECK(f.find("st_nofld")->kind == MatClass::Struct && f.find("st_nofld")->numel() == 1u && f.find("st_nofld")->num_fields() == 0u);
+        CHECK(f.find("s_with_cell")->numel() == 1u && f.find("s_with_cell")->field("items")->cell(0u)->as_f64()[0] == 9.5);
+        CHECK(f.find("sp0")->kind == MatClass::Sparse && f.find("sp0")->rows() == 3u && f.find("sp0")->cols() == 5u && f.find("sp0")->composite->sparse_ir.empty());
+        CHECK(f.find("spL")->kind == MatClass::Sparse && f.find("spL")->data.size() == 1u && f.find("spL")->data[0] == 1u);
+        CHECK(f.find("spC")->kind == MatClass::Sparse && f.find("spC")->is_complex && f.find("spC")->as_f64()[0] == 3.25 && f.find("spC")->imag_f64()[0] == -4.75);
+        CHECK(f.find("big73")->numel() == 10000u && f.find("big73")->as_f64()[9999] == keel::as<keel::f64>(9999u % 7u) * 0.25);
+    }
+    (void)keel::fs_remove(path);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -723,6 +855,8 @@ int main(int argc, char** argv) {
 
     test_matfile5_roundtrip(keel::matfile::MatVersion::V6);
     test_matfile5_roundtrip(keel::matfile::MatVersion::V7);
+    test_matfile5_roundtrip(keel::matfile::MatVersion::V73);
+    test_matfile73_edge_cases_and_file_io();
     test_matfile4_roundtrip();
     test_big_endian_and_file_io();
     test_malformed_and_safety_guards();

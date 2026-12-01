@@ -3,6 +3,7 @@
 include(CMakeFindDependencyMacro)
 find_dependency(keel)
 find_dependency(keel_compress)
+find_dependency(keel_hdf5)
 
 include("${CMAKE_CURRENT_LIST_DIR}/keel_matfileTargets.cmake")
 if(NOT TARGET keel::matfile AND TARGET keel::keel_matfile)

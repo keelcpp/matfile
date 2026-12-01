@@ -46,14 +46,38 @@ if(NOT TARGET keel::compress)
     FetchContent_MakeAvailable(keel_compress)
 endif()
 
+if(NOT TARGET keel::hdf5)
+    find_package(keel_hdf5 QUIET CONFIG)
+    if(TARGET keel::keel_hdf5 AND NOT TARGET keel::hdf5)
+        add_library(keel::hdf5 ALIAS keel::keel_hdf5)
+    endif()
+endif()
+if(NOT TARGET keel::hdf5)
+    include(FetchContent)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../hdf5/CMakeLists.txt" AND NOT DEFINED FETCHCONTENT_SOURCE_DIR_KEEL_HDF5)
+        set(FETCHCONTENT_SOURCE_DIR_KEEL_HDF5 "${CMAKE_CURRENT_SOURCE_DIR}/../hdf5" CACHE PATH "Local keel_hdf5 checkout")
+    endif()
+    if(KEEL_MATFILE_NO_EXCEPTIONS_RTTI)
+        set(KEEL_HDF5_NO_EXCEPTIONS_RTTI ON CACHE BOOL "" FORCE)
+    endif()
+    set(KEEL_HDF5_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+        keel_hdf5
+        GIT_REPOSITORY https://github.com/keelcpp/hdf5.git
+        GIT_TAG        baab4cdd5830e32ba52b6498766a75c48f6ba84f
+    )
+    FetchContent_MakeAvailable(keel_hdf5)
+endif()
+
 add_library(keel_matfile STATIC
     src/mat.cpp
+    src/mat_v73.cpp
 )
 add_library(keel::matfile ALIAS keel_matfile)
 
 target_link_libraries(keel_matfile
     PUBLIC keel::keel
-    PRIVATE keel::compress
+    PRIVATE keel::compress keel::hdf5
 )
 
 target_compile_features(keel_matfile PUBLIC cxx_std_20)

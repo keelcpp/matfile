@@ -19,9 +19,10 @@ namespace keel::matfile {
 
 /// Supported MAT binary container versions.
 enum class MatVersion : u8 {
-    V4 = 4, // Level 4 (uncompressed 2D numeric/char matrices)
-    V6 = 6, // Level 5 uncompressed
-    V7 = 7, // Level 5 with per-variable ZLIB compression
+    V4 = 4,   // Level 4 (uncompressed 2D numeric/char matrices)
+    V6 = 6,   // Level 5 uncompressed
+    V7 = 7,   // Level 5 with per-variable ZLIB compression
+    V73 = 73, // Level 7.3 HDF5-backed container (512-byte MAT header + HDF5)
 };
 
 /// Logical array class carried by a `MatArray`.

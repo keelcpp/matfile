@@ -1779,11 +1779,22 @@ Optional<MatArray&> MatFile::find_mut(StringRef name) noexcept {
     return kNullOpt;
 }
 
+namespace detail {
+[[nodiscard]] bool is_mat73_bytes(ByteRef bytes) noexcept;
+[[nodiscard]] Result<MatFile> decode_mat73(ByteRef bytes, const MatReadOptions& opts, Allocator* alloc);
+[[nodiscard]] Optional<Result<MatFile>> try_read_mat73_file(StringRef path, const MatReadOptions& opts,
+                                                            Allocator* alloc);
+[[nodiscard]] Result<Array<u8>> encode_mat73(ArrayRef<MatVar> vars, const MatWriteOptions& opts, Allocator* alloc);
+[[nodiscard]] Error write_mat73_file(StringRef path, ArrayRef<MatVar> vars, const MatWriteOptions& opts);
+} // namespace detail
+
 // ============================================================================
 // Public Codec Entry Points
 // ============================================================================
 
 Optional<MatVersion> detect_version(ByteRef bytes) noexcept {
+    if (bytes.size() < 8) return {};
+    if (detail::is_mat73_bytes(bytes)) return MatVersion::V73;
     if (bytes.size() < 20) return {};
     if (bytes.size() >= 128 &&
         ((bytes[126] == as<u8>('I') && bytes[127] == as<u8>('M')) ||
@@ -1803,6 +1814,10 @@ Optional<MatVersion> detect_version(ByteRef bytes) noexcept {
 
 Result<MatFile> decode(ByteRef bytes, const MatReadOptions& opts, Allocator* alloc) {
     Allocator* dst_alloc = resolve_alloc(alloc);
+    if (bytes.size() < 8) return ErrorCode::EndOfFile;
+    if (detail::is_mat73_bytes(bytes)) {
+        return detail::decode_mat73(bytes, opts, dst_alloc);
+    }
     if (bytes.size() < 16) return ErrorCode::EndOfFile;
 
     // MAT5 header check: bytes 126..127 == 'IM' (LE) or 'MI' (BE).
@@ -1864,6 +1879,9 @@ Result<MatFile> decode(ByteRef bytes, const MatReadOptions& opts, Allocator* all
 
 Result<Array<u8>> encode(ArrayRef<MatVar> vars, const MatWriteOptions& opts, Allocator* alloc) {
     Allocator* dst_alloc = resolve_alloc(alloc);
+    if (opts.version == MatVersion::V73) {
+        return detail::encode_mat73(vars, opts, dst_alloc);
+    }
     if (opts.version == MatVersion::V4) {
         return encode_mat4(vars, dst_alloc);
     }
@@ -1906,6 +1924,9 @@ Result<Array<u8>> encode(ArrayRef<MatVar> vars, const MatWriteOptions& opts, All
 
 Result<MatFile> read_file(StringRef path, const MatReadOptions& opts, Allocator* alloc) {
     Allocator* dst_alloc = resolve_alloc(alloc);
+    if (auto v73 = detail::try_read_mat73_file(path, opts, dst_alloc); v73.has_value()) {
+        return keel::move(*v73);
+    }
     ArenaTemp scratch = get_scratch(dst_alloc);
     auto raw = fs_read_file(path, scratch.allocator());
     if (!raw.is_ok()) return raw.error();
@@ -1913,6 +1934,9 @@ Result<MatFile> read_file(StringRef path, const MatReadOptions& opts, Allocator*
 }
 
 Error write_file(StringRef path, ArrayRef<MatVar> vars, const MatWriteOptions& opts) {
+    if (opts.version == MatVersion::V73) {
+        return detail::write_mat73_file(path, vars, opts);
+    }
     ArenaTemp scratch = get_scratch();
     auto encoded = encode(vars, opts, scratch.allocator());
     if (!encoded.is_ok()) return encoded.error();
