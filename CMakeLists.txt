@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(keel_matfile VERSION 1.0.0 LANGUAGES CXX)
+project(keel_matfile VERSION 1.1.0 LANGUAGES CXX)
 
 option(KEEL_MATFILE_NO_EXCEPTIONS_RTTI "Compile keel_matfile without C++ exceptions and RTTI" OFF)
 option(KEEL_MATFILE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors in keel_matfile" ${PROJECT_IS_TOP_LEVEL})
@@ -19,7 +19,7 @@ if(NOT TARGET keel::keel)
     FetchContent_Declare(
         keel
         GIT_REPOSITORY https://github.com/keelcpp/keel.git
-        GIT_TAG        befcdeb5e42861791535c3a22948cf14f3b50241
+        GIT_TAG        957e5604f953a3178a14466bae487d35ca5d6b47
     )
     FetchContent_MakeAvailable(keel)
 endif()
@@ -41,7 +41,7 @@ if(NOT TARGET keel::compress)
     FetchContent_Declare(
         keel_compress
         GIT_REPOSITORY https://github.com/keelcpp/compress.git
-        GIT_TAG        b16f1b5483c91e95f695c4875217a49ef800617f
+        GIT_TAG        019fd2658015972ffdfa613fc220fcdfe1fba0d8
     )
     FetchContent_MakeAvailable(keel_compress)
 endif()
@@ -64,7 +64,7 @@ if(NOT TARGET keel::hdf5)
     FetchContent_Declare(
         keel_hdf5
         GIT_REPOSITORY https://github.com/keelcpp/hdf5.git
-        GIT_TAG        baab4cdd5830e32ba52b6498766a75c48f6ba84f
+        GIT_TAG        74f9f0e88d152269e85313b5735ef0ccc47bfed5
     )
     FetchContent_MakeAvailable(keel_hdf5)
 endif()

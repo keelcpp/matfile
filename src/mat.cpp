@@ -1847,6 +1847,10 @@ Result<MatFile> decode(ByteRef bytes, const MatReadOptions& opts, Allocator* all
                 ArenaTemp scratch = get_scratch(dst_alloc);
                 keel::compress::InflateOptions iopts;
                 iopts.max_output_bytes = opts.max_decompress_bytes;
+                const usize cap_bound = (opts.max_decompress_bytes > 0u)
+                                            ? opts.max_decompress_bytes
+                                            : keel::compress::kDefaultMaxDecompressBytes;
+                iopts.expected_size_hint = keel::min(cap_bound, keel::max<usize>(as<usize>(tag.byte_count) * 4u, usize{256u}));
                 auto decomp =
                     keel::compress::zlib_decompress(ArrayRef<u8>(tag.payload, tag.byte_count), iopts, scratch.allocator());
                 if (!decomp.is_ok()) return decomp.error();
@@ -1903,15 +1907,16 @@ Result<Array<u8>> encode(ArrayRef<MatVar> vars, const MatWriteOptions& opts, All
     mw.write_u8(as<u8>('I'));
     mw.write_u8(as<u8>('M'));
 
-    ArenaTemp scratch = get_scratch(dst_alloc);
     for (usize i = 0; i < vars.size(); ++i) {
-        MatWriter item_writer(scratch.allocator());
-        const Error err = encode_mat5_matrix(item_writer, vars[i].name.as_ref(), vars[i].value, scratch.allocator());
+        ArenaTemp item_scratch = get_scratch(dst_alloc);
+        MatWriter item_writer(item_scratch.allocator());
+        const Error err = encode_mat5_matrix(item_writer, vars[i].name.as_ref(), vars[i].value, item_scratch.allocator());
         if (!err.is_ok()) return err;
 
         if (opts.version == MatVersion::V7) {
-            Array<u8> comp = keel::compress::zlib_compress(ArrayRef<u8>(item_writer.bytes.data(), item_writer.bytes.size()),
-                                           opts.compression_level, scratch.allocator());
+            Array<u8> comp = keel::compress::zlib_compress(
+                ArrayRef<u8>(item_writer.bytes.data(), item_writer.bytes.size()),
+                opts.compression_level, item_scratch.allocator());
             if (comp.size() > as<usize>(Limits<u32>::kMax)) return ErrorCode::OutOfRange;
             mw.write_tag(kMiCompressed, comp.data(), as<u32>(comp.size()));
         } else {
