@@ -1118,7 +1118,7 @@ void write_mat4_plane_as_f64(MatWriter& mw, MatClass kind, const Array<u8>& src,
         const i32 m_format = (m_type / 100) % 10;
         const i32 p_type = (m_type / 10) % 10;
         const i32 t_type = m_type % 10;
-        if (m_endian != (be ? 1 : 0) || m_format != 0 || p_type < 0 || p_type > 5 || t_type < 0 || t_type > 2) {
+        if (m_endian != (be ? 1 : 0) || m_format != 0 || p_type > 5 || t_type > 2) {
             return false;
         }
         if (rows < 0 || cols < 0 || (imagf != 0 && imagf != 1) || namlen <= 1 || namlen > 256) return false;
@@ -1190,7 +1190,7 @@ void write_mat4_plane_as_f64(MatWriter& mw, MatClass kind, const Array<u8>& src,
         const i32 t_type = m_type % 10;
 
         if (m_endian != (is_be ? 1 : 0)) return ErrorCode::NotSupported;
-        if (m_format != 0 || p_type < 0 || p_type > 5 || t_type < 0 || t_type > 2) {
+        if (m_format != 0 || p_type > 5 || t_type > 2) {
             return ErrorCode::InvalidData;
         }
         if (t_type == 2) return ErrorCode::NotSupported; // MAT4 sparse triplets not yet decoded

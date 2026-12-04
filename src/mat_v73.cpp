@@ -78,7 +78,7 @@ void stamp_mat73_userblock(MutByteRef buf512, StringRef custom_header) noexcept 
     mem_set(buf512.data(), 0, 512u);
     const StringRef default_hdr("MATLAB 7.3 MAT-file, Platform: GLNXA64, Created by keel::matfile HDF5 schema 1.00 .");
     const StringRef src = custom_header.empty() ? default_hdr : custom_header;
-    mem_set(buf512.data(), as<i32>(' '), 116u);
+    mem_set(buf512.data(), as<u8>(' '), 116u);
     const usize copy_n = (src.size() < 116u) ? src.size() : usize{116u};
     if (copy_n > 0u) mem_copy(buf512.data(), src.data(), copy_n);
     // Version 0x0200 LE at 124..125, endian 'IM' at 126..127
@@ -1076,7 +1076,6 @@ struct Mat73ReadCtx {
     fcpl.userblock_size = 512u;
     hdf5::FileAccessProps fapl{};
     fapl.libver_low = hdf5::LibVer::Earliest;
-    fapl.libver_high = hdf5::LibVer::Latest;
 
     {
         Arena tmp_arena(kMat73ArenaReserveBytes);
@@ -1103,7 +1102,6 @@ struct Mat73ReadCtx {
     fcpl.userblock_size = 512u;
     hdf5::FileAccessProps fapl{};
     fapl.libver_low = hdf5::LibVer::Earliest;
-    fapl.libver_high = hdf5::LibVer::Latest;
 
     KEEL_TRY_ASSIGN(hdf5::File h5f, hdf5::File::create(path, hdf5::CreateMode::Truncate, fcpl, fapl));
     hdf5::Group root = h5f.root();
