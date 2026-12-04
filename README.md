@@ -2,6 +2,12 @@
 
 Zero-dependency C++20 binary `.mat` (Level 4, Level 5 uncompressed `-v6`, and Level 5 compressed `-v7`) reader and writer for the [keel](https://github.com/keelcpp/keel) ecosystem — powered by `keel::compress`, zero STL headers in public API, `-fno-exceptions -fno-rtti` compatible.
 
+## SAST Tools
+
+[![PVS-Studio](https://img.shields.io/badge/PVS--Studio-SAST%20Verified-01a8e5?style=for-the-badge)](https://pvs-studio.com/pvs-studio/?utm_source=website&utm_medium=github&utm_campaign=open_source)
+
+[PVS-Studio](https://pvs-studio.com/pvs-studio/?utm_source=website&utm_medium=github&utm_campaign=open_source) - static code analyzer for Enterprise (C, C++, C#, Go, and Java) and Web (JS and TS) development.
+
 ## Features
 
 - **MAT Level 5 (`-v6` & `-v7`)**:
