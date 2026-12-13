@@ -316,8 +316,8 @@ keel::i32 cli_fuzz_dir(keel::StringRef dir_path) {
         auto raw = keel::fs_read_file(e.full_path);
         if (raw.is_ok()) {
             const auto ref = keel::ArrayRef<keel::u8>(raw.value().data(), raw.value().size());
-            (void)keel::matfile::detect_version(ref);
-            (void)keel::matfile::decode(ref, ropts);
+            keel::discard(keel::matfile::detect_version(ref));
+            keel::discard(keel::matfile::decode(ref, ropts));
             ++count;
         }
         return true;
@@ -643,7 +643,7 @@ void test_big_endian_and_file_io() {
             auto dv = rd.value().find("diskv");
             CHECK(dv.has_value() && dv->as_f64()[0] == 42.0 && dv->as_f64()[1] == -0.5);
         }
-        (void)keel::fs_remove(path);
+        keel::discard(keel::fs_remove(path));
     }
 }
 
@@ -837,7 +837,7 @@ void test_matfile73_edge_cases_and_file_io() {
         CHECK(f.find("spC")->kind == MatClass::Sparse && f.find("spC")->is_complex && f.find("spC")->as_f64()[0] == 3.25 && f.find("spC")->imag_f64()[0] == -4.75);
         CHECK(f.find("big73")->numel() == 10000u && f.find("big73")->as_f64()[9999] == keel::as<keel::f64>(9999u % 7u) * 0.25);
     }
-    (void)keel::fs_remove(path);
+    keel::discard(keel::fs_remove(path));
 }
 
 } // namespace

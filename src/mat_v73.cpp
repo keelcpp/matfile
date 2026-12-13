@@ -554,10 +554,8 @@ struct Mat73WriteCtx {
             MatArray empty_ph(scratch.allocator());
             for (usize fi = 0u; fi < fnames.size(); ++fi) {
                 const auto fv = arr.field(0u, fi);
-                KEEL_TRY_ASSIGN(hdf5::Addr unused_addr,
-                                write_mat73_node(ctx, grp, fnames[fi].as_ref(), grp_h5path.as_ref(),
-                                                 fv ? *fv : empty_ph, false));
-                (void)unused_addr;
+                KEEL_TRY(write_mat73_node(ctx, grp, fnames[fi].as_ref(), grp_h5path.as_ref(),
+                                          fv ? *fv : empty_ph, false));
             }
         } else {
             // Multi-element struct/object array: each field is an `ObjectRef` dataset (NO `MATLAB_class` attr!)
@@ -1085,9 +1083,7 @@ struct Mat73ReadCtx {
         Mat73WriteCtx ctx{h5f, tmp_arena, hdf5::Group{}, false, 0u, opts.compression_level};
         for (usize i = 0u; i < vars.size(); ++i) {
             if (vars[i].name.empty()) continue;
-            KEEL_TRY_ASSIGN(hdf5::Addr unused_addr,
-                            write_mat73_node(ctx, root, vars[i].name.as_ref(), StringRef{}, vars[i].value, false));
-            (void)unused_addr;
+            KEEL_TRY(write_mat73_node(ctx, root, vars[i].name.as_ref(), StringRef{}, vars[i].value, false));
         }
         KEEL_TRY(h5f.close());
     }
@@ -1108,9 +1104,7 @@ struct Mat73ReadCtx {
     Mat73WriteCtx ctx{h5f, tmp_arena, hdf5::Group{}, false, 0u, opts.compression_level};
     for (usize i = 0u; i < vars.size(); ++i) {
         if (vars[i].name.empty()) continue;
-        KEEL_TRY_ASSIGN(hdf5::Addr unused_addr,
-                        write_mat73_node(ctx, root, vars[i].name.as_ref(), StringRef{}, vars[i].value, false));
-        (void)unused_addr;
+        KEEL_TRY(write_mat73_node(ctx, root, vars[i].name.as_ref(), StringRef{}, vars[i].value, false));
     }
 
     u8 hdr512[512];
