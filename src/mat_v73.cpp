@@ -1059,8 +1059,9 @@ struct Mat73ReadCtx {
     fapl.max_decompress_bytes = opts.max_decompress_bytes;
     fapl.max_nesting_depth = opts.max_nesting_depth;
 
-    UniquePtr<hdf5::ReadWriteStore> ptr = make_unique_in<hdf5::FileStore>(dst_alloc, keel::move(*fstore));
-    auto h5f = hdf5::File::open_store(keel::move(ptr), hdf5::OpenMode::ReadOnly, fapl, dst_alloc);
+    auto h5f = hdf5::File::open_store(
+        SmallPtr<hdf5::ReadWriteStore>::make_in<hdf5::FileStore>(dst_alloc, keel::move(*fstore)),
+        hdf5::OpenMode::ReadOnly, fapl, dst_alloc);
     if (!h5f.is_ok()) return Result<MatFile>(h5f.error());
     return decode_mat73_opened(*h5f, prefix, opts, dst_alloc);
 }
@@ -1077,8 +1078,9 @@ struct Mat73ReadCtx {
 
     {
         Arena tmp_arena(kMat73ArenaReserveBytes);
-        UniquePtr<hdf5::ReadWriteStore> store = make_unique_in<DirectArrayStore>(default_allocator(), out);
-        KEEL_TRY_ASSIGN(hdf5::File h5f, hdf5::File::create_in_store(keel::move(store), fcpl, fapl));
+        KEEL_TRY_ASSIGN(
+            hdf5::File h5f,
+            hdf5::File::create_in_store(SmallPtr<hdf5::ReadWriteStore>::make<DirectArrayStore>(out), fcpl, fapl));
         hdf5::Group root = h5f.root();
         Mat73WriteCtx ctx{h5f, tmp_arena, hdf5::Group{}, false, 0u, opts.compression_level};
         for (usize i = 0u; i < vars.size(); ++i) {
