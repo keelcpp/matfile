@@ -19,7 +19,7 @@ if(NOT TARGET keel::keel)
     FetchContent_Declare(
         keel
         GIT_REPOSITORY https://github.com/keelcpp/keel.git
-        GIT_TAG        a0c99714185134024770a3ae0a7a4775c0bd422d
+        GIT_TAG        91b104520e23a7780f0a65985f3101216ebdebb8
     )
     FetchContent_MakeAvailable(keel)
 endif()
@@ -64,7 +64,7 @@ if(NOT TARGET keel::hdf5)
     FetchContent_Declare(
         keel_hdf5
         GIT_REPOSITORY https://github.com/keelcpp/hdf5.git
-        GIT_TAG        c26f1b90e7d2626dc0044e86781fbb880fe3b749
+        GIT_TAG        1b08b87f79c627ec85b244d2903bf692f2de4ee2
     )
     FetchContent_MakeAvailable(keel_hdf5)
 endif()
