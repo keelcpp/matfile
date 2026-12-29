@@ -1021,6 +1021,217 @@ struct Mat73ReadCtx {
     return out;
 }
 
+[[nodiscard]] usize toc_numel_checked(ArrayRef<const usize> dims) noexcept {
+    if (dims.empty()) return 0u;
+    usize acc = 1u;
+    for (usize i = 0u; i < dims.size(); ++i) {
+        if (!checked_mul(acc, dims[i], acc)) return 0u;
+    }
+    return acc;
+}
+
+[[nodiscard]] Result<MatVarTocEntry> inspect_mat73_dataset_toc(const hdf5::Dataset& ds, StringRef vname,
+                                                               const MatReadOptions& opts, Arena& tmp_arena,
+                                                               Allocator* dst_alloc) {
+    ArenaTemp scratch = tmp_arena.begin_temp();
+    KEEL_TRY_ASSIGN(hdf5::Datatype dt, ds.datatype(scratch.allocator()));
+    KEEL_TRY_ASSIGN(hdf5::Dataspace sp, ds.dataspace(scratch.allocator()));
+
+    const Optional<String> cls_attr = read_ascii_attr_opt(ds, "MATLAB_class", scratch.allocator());
+    const Optional<u64> empty_attr = read_u64_attr_opt(ds, "MATLAB_empty", scratch.allocator());
+    const Optional<i64> int_dec = read_i64_attr_opt(ds, "MATLAB_int_decode", scratch.allocator());
+    const Optional<i64> obj_dec = read_i64_attr_opt(ds, "MATLAB_object_decode", scratch.allocator());
+
+    MatVarTocEntry entry(dst_alloc);
+    entry.name = String::from(vname, dst_alloc);
+
+    MatClass kind = MatClass::Double;
+    bool is_object = false;
+    if (cls_attr.has_value()) {
+        if (auto k = attr_name_to_mat_class(cls_attr->as_ref()); k.has_value()) {
+            kind = *k;
+        } else if (obj_dec.has_value()) {
+            kind = MatClass::Object;
+            is_object = true;
+            entry.class_name = String::from(cls_attr->as_ref(), dst_alloc);
+        }
+    } else if (auto k = infer_mat_class_from_h5_type(dt); k.has_value()) {
+        kind = *k;
+    }
+    if (int_dec.has_value() && !cls_attr.has_value()) {
+        if (*int_dec == 1) kind = MatClass::Logical;
+        if (*int_dec == 2) kind = MatClass::Char;
+    }
+
+    if (empty_attr.has_value() && *empty_attr != 0u) {
+        KEEL_TRY_ASSIGN(Array<u8> raw_dims, ds.read_all(hdf5::Datatype::uint64(), scratch.allocator()));
+        const usize rcount = raw_dims.size() / 8u;
+        if (rcount > opts.max_rank) return Error{ErrorCode::OutOfRange, 0};
+        if (rcount == 0u) {
+            entry.dims.push_back(0u);
+            entry.dims.push_back(0u);
+        } else {
+            const auto* u = reinterpret_cast<const u64*>(raw_dims.data());
+            for (usize i = 0u; i < rcount; ++i) {
+                if (u[i] > as<u64>(Limits<usize>::kMax)) return Error{ErrorCode::OutOfRange, 0};
+                entry.dims.push_back(as<usize>(u[i]));
+            }
+            if (entry.dims.size() == 1u) entry.dims.push_back(0u);
+        }
+        entry.kind = is_object ? MatClass::Object : kind;
+        entry.approx_uncompressed_bytes = 0u;
+        return entry;
+    }
+
+    KEEL_TRY_ASSIGN(entry.dims, reverse_c_dims_to_matlab(sp.dims(), opts.max_rank, dst_alloc));
+    const usize numel = toc_numel_checked(entry.dims.as_ref());
+
+    if (kind == MatClass::Cell || dt.kind == hdf5::TypeClass::Reference) {
+        entry.kind = MatClass::Cell;
+        usize est = 0u;
+        if (checked_mul(numel, usize{8u}, est)) entry.approx_uncompressed_bytes = est;
+        return entry;
+    }
+
+    if (dt.is_fixed_string() || dt.is_vlen_string()) {
+        if (numel <= 1u) {
+            entry.kind = MatClass::Char;
+            const usize char_len = dt.is_fixed_string() ? as<usize>(dt.byte_size) : usize{1u};
+            entry.dims.clear();
+            entry.dims.push_back(1u);
+            entry.dims.push_back(char_len);
+            entry.approx_uncompressed_bytes = char_len * 2u;
+        } else {
+            entry.kind = MatClass::Cell;
+            usize est = 0u;
+            if (checked_mul(numel, usize{16u}, est)) entry.approx_uncompressed_bytes = est;
+        }
+        return entry;
+    }
+
+    if (dt.kind == hdf5::TypeClass::Compound && dt.members.size() == 2u) {
+        if (!class_is_numeric(kind)) kind = MatClass::Double;
+        entry.kind = kind;
+        entry.is_complex = true;
+    } else {
+        entry.kind = kind;
+    }
+
+    const usize elem_sz = class_element_bytes(entry.kind);
+    usize plane_bytes = 0u;
+    if (elem_sz > 0u && checked_mul(numel, elem_sz, plane_bytes)) {
+        usize total_bytes = plane_bytes;
+        if (entry.is_complex) {
+            if (!checked_mul(plane_bytes, usize{2u}, total_bytes)) total_bytes = plane_bytes;
+        }
+        entry.approx_uncompressed_bytes = total_bytes;
+    }
+    return entry;
+}
+
+[[nodiscard]] Result<MatVarTocEntry> inspect_mat73_group_toc(const hdf5::Group& grp, StringRef vname,
+                                                             const MatReadOptions& opts, Arena& tmp_arena,
+                                                             Allocator* dst_alloc) {
+    ArenaTemp scratch = tmp_arena.begin_temp();
+    const Optional<String> cls_attr = read_ascii_attr_opt(grp, "MATLAB_class", scratch.allocator());
+    const Optional<u64> sparse_nrows = read_u64_attr_opt(grp, "MATLAB_sparse", scratch.allocator());
+    const Optional<i64> obj_dec = read_i64_attr_opt(grp, "MATLAB_object_decode", scratch.allocator());
+
+    MatVarTocEntry entry(dst_alloc);
+    entry.name = String::from(vname, dst_alloc);
+
+    if (sparse_nrows.has_value()) {
+        if (*sparse_nrows > as<u64>(Limits<usize>::kMax)) return Error{ErrorCode::OutOfRange, 0};
+        const usize nrows = as<usize>(*sparse_nrows);
+        usize ncols = 0u;
+        if (grp.exists("jc")) {
+            KEEL_TRY_ASSIGN(hdf5::Dataset jc_ds, grp.open_dataset("jc"));
+            KEEL_TRY_ASSIGN(hdf5::Dataspace jc_sp, jc_ds.dataspace(scratch.allocator()));
+            u64 jc_len = jc_sp.dims().empty() ? 1u : 1u;
+            for (usize d = 0u; d < jc_sp.dims().size(); ++d) jc_len *= jc_sp.dims()[d];
+            if (jc_len < 1u || jc_len - 1u > as<u64>(Limits<usize>::kMax)) return Error{ErrorCode::InvalidData, 0};
+            ncols = as<usize>(jc_len - 1u);
+        }
+        entry.kind = MatClass::Sparse;
+        entry.dims.push_back(nrows);
+        entry.dims.push_back(ncols);
+
+        usize nnz = 0u;
+        if (grp.exists("ir")) {
+            KEEL_TRY_ASSIGN(hdf5::Dataset ir_ds, grp.open_dataset("ir"));
+            KEEL_TRY_ASSIGN(hdf5::Dataspace ir_sp, ir_ds.dataspace(scratch.allocator()));
+            u64 ir_len = ir_sp.dims().empty() ? 0u : 1u;
+            for (usize d = 0u; d < ir_sp.dims().size(); ++d) ir_len *= ir_sp.dims()[d];
+            if (ir_len <= as<u64>(Limits<usize>::kMax)) nnz = as<usize>(ir_len);
+        }
+        const bool is_log_sparse = (cls_attr.has_value() && cls_attr->as_ref() == "logical");
+        if (grp.exists("data")) {
+            KEEL_TRY_ASSIGN(hdf5::Dataset d_ds, grp.open_dataset("data"));
+            KEEL_TRY_ASSIGN(hdf5::Datatype d_dt, d_ds.datatype(scratch.allocator()));
+            if (!is_log_sparse && d_dt.kind == hdf5::TypeClass::Compound && d_dt.members.size() == 2u) {
+                entry.is_complex = true;
+            }
+        }
+        const usize val_sz = (is_log_sparse ? usize{1u} : usize{8u}) * (entry.is_complex ? usize{2u} : usize{1u});
+        usize nz_bytes = 0u;
+        if (checked_mul(nnz, val_sz + 4u, nz_bytes)) {
+            entry.approx_uncompressed_bytes = nz_bytes + (ncols + 1u) * 4u;
+        }
+        return entry;
+    }
+
+    const bool is_object = obj_dec.has_value() || (cls_attr.has_value() && cls_attr->as_ref() != "struct");
+    entry.kind = is_object ? MatClass::Object : MatClass::Struct;
+    if (is_object && cls_attr.has_value()) {
+        entry.class_name = String::from(cls_attr->as_ref(), dst_alloc);
+    }
+
+    KEEL_TRY_ASSIGN(Array<String> fnames, read_matlab_fields_attr(grp, scratch.allocator()));
+    if (fnames.empty()) {
+        KEEL_TRY_ASSIGN(Array<hdf5::LinkInfo> links,
+                        grp.list_links(hdf5::IndexField::CreationOrder, hdf5::IterOrder::Increasing, scratch.allocator()));
+        for (usize i = 0u; i < links.size(); ++i) fnames.push_back(links[i].name.clone(scratch.allocator()));
+    }
+
+    bool is_multi_struct = false;
+    if (!fnames.empty() && grp.exists(fnames[0].as_ref())) {
+        KEEL_TRY_ASSIGN(hdf5::ObjectInfo first_oi, grp.child_object_info(fnames[0].as_ref()));
+        if (first_oi.type == hdf5::ObjectType::Dataset) {
+            KEEL_TRY_ASSIGN(hdf5::Dataset fds0, grp.open_dataset(fnames[0].as_ref()));
+            KEEL_TRY_ASSIGN(hdf5::Datatype fdt0, fds0.datatype(scratch.allocator()));
+            if (fdt0.kind == hdf5::TypeClass::Reference && !fds0.has_attribute("MATLAB_class")) {
+                is_multi_struct = true;
+                KEEL_TRY_ASSIGN(hdf5::Dataspace fsp0, fds0.dataspace(scratch.allocator()));
+                KEEL_TRY_ASSIGN(entry.dims, reverse_c_dims_to_matlab(fsp0.dims(), opts.max_rank, dst_alloc));
+            }
+        }
+    }
+    if (!is_multi_struct) {
+        entry.dims.push_back(1u);
+        entry.dims.push_back(1u);
+    }
+
+    const usize numel = toc_numel_checked(entry.dims.as_ref());
+    usize slots = 0u;
+    if (checked_mul(numel, fnames.size(), slots)) {
+        usize est = 0u;
+        if (checked_mul(slots, usize{64u}, est)) entry.approx_uncompressed_bytes = est;
+    }
+    return entry;
+}
+
+void extract_mat73_header_text(ByteRef header_prefix, String& out_hdr, Allocator* dst_alloc) {
+    if (header_prefix.size() >= 128u &&
+        ((header_prefix[126] == as<u8>('I') && header_prefix[127] == as<u8>('M')) ||
+         (header_prefix[126] == as<u8>('M') && header_prefix[127] == as<u8>('I')))) {
+        usize hlen = 116u;
+        while (hlen > 0u && (header_prefix[hlen - 1u] == 0u || header_prefix[hlen - 1u] == as<u8>(' '))) --hlen;
+        out_hdr = String::from(StringRef(reinterpret_cast<const char*>(header_prefix.data()), hlen), dst_alloc);
+    } else {
+        out_hdr = String::from("MATLAB 7.3 MAT-file (HDF5)", dst_alloc);
+    }
+}
+
 } // namespace
 
 [[nodiscard]] bool is_mat73_bytes(ByteRef bytes) noexcept {
@@ -1031,6 +1242,81 @@ struct Mat73ReadCtx {
         return true;
     }
     return false;
+}
+
+[[nodiscard]] bool is_mat73_reader(const ByteReader& reader) noexcept {
+    u8 probe[520] = {};
+    auto n = reader.read_at(0u, MutByteRef(probe, sizeof(probe)));
+    if (!n.is_ok() || *n < 8u) return false;
+    return is_mat73_bytes(ByteRef(probe, *n));
+}
+
+[[nodiscard]] Result<MatToc> read_mat73_toc(const ByteReader& reader, const MatReadOptions& opts, Allocator* alloc) {
+    Allocator* dst_alloc = resolve_alloc(alloc);
+    u8 probe[520] = {};
+    KEEL_TRY_ASSIGN(usize probe_n, reader.read_at(0u, MutByteRef(probe, sizeof(probe))));
+    const ByteRef prefix(probe, probe_n);
+
+    hdf5::FileAccessProps fapl{};
+    fapl.max_decompress_bytes = opts.max_decompress_bytes;
+    fapl.max_nesting_depth = opts.max_nesting_depth;
+    KEEL_TRY_ASSIGN(hdf5::File h5f, hdf5::File::open_reader(reader, fapl, dst_alloc));
+
+    MatToc out(dst_alloc);
+    out.version = MatVersion::V73;
+    out.big_endian = false;
+    extract_mat73_header_text(prefix, out.header_text, dst_alloc);
+
+    Arena tmp_arena(64ULL * 1024ULL);
+    const hdf5::Group root = h5f.root();
+    KEEL_TRY_ASSIGN(Array<hdf5::LinkInfo> links,
+                    root.list_links(hdf5::IndexField::Name, hdf5::IterOrder::Increasing, tmp_arena.allocator()));
+
+    for (usize i = 0u; i < links.size(); ++i) {
+        const StringRef vname = links[i].name.as_ref();
+        if (vname.empty() || vname[0] == '#') continue;
+        if (!root.exists(vname)) continue;
+
+        KEEL_TRY_ASSIGN(hdf5::ObjectInfo oi, root.child_object_info(vname));
+        if (oi.type == hdf5::ObjectType::Dataset) {
+            KEEL_TRY_ASSIGN(hdf5::Dataset ds, root.open_dataset(vname));
+            KEEL_TRY_ASSIGN(MatVarTocEntry entry, inspect_mat73_dataset_toc(ds, vname, opts, tmp_arena, dst_alloc));
+            out.vars.push_back(keel::move(entry));
+        } else if (oi.type == hdf5::ObjectType::Group) {
+            KEEL_TRY_ASSIGN(hdf5::Group grp, root.open_group(vname));
+            KEEL_TRY_ASSIGN(MatVarTocEntry entry, inspect_mat73_group_toc(grp, vname, opts, tmp_arena, dst_alloc));
+            out.vars.push_back(keel::move(entry));
+        }
+    }
+    return out;
+}
+
+[[nodiscard]] Result<MatVar> read_mat73_variable(const ByteReader& reader, StringRef name,
+                                                 const MatReadOptions& opts, Allocator* alloc) {
+    if (name.empty() || name[0] == '#') return Error{ErrorCode::NotFound, 0};
+    Allocator* dst_alloc = resolve_alloc(alloc);
+    hdf5::FileAccessProps fapl{};
+    fapl.max_decompress_bytes = opts.max_decompress_bytes;
+    fapl.max_nesting_depth = opts.max_nesting_depth;
+    KEEL_TRY_ASSIGN(hdf5::File h5f, hdf5::File::open_reader(reader, fapl, dst_alloc));
+
+    const hdf5::Group root = h5f.root();
+    if (!root.exists(name)) return Error{ErrorCode::NotFound, 0};
+
+    Arena tmp_arena(kMat73ArenaReserveBytes);
+    Mat73ReadCtx ctx{h5f, opts, tmp_arena, dst_alloc};
+    KEEL_TRY_ASSIGN(hdf5::ObjectInfo oi, root.child_object_info(name));
+    if (oi.type == hdf5::ObjectType::Dataset) {
+        KEEL_TRY_ASSIGN(hdf5::Dataset ds, root.open_dataset(name));
+        KEEL_TRY_ASSIGN(MatArray val, read_mat73_dataset(ctx, ds, 0u));
+        return MatVar(String::from(name, dst_alloc), keel::move(val));
+    }
+    if (oi.type == hdf5::ObjectType::Group) {
+        KEEL_TRY_ASSIGN(hdf5::Group grp, root.open_group(name));
+        KEEL_TRY_ASSIGN(MatArray val, read_mat73_group(ctx, grp, 0u));
+        return MatVar(String::from(name, dst_alloc), keel::move(val));
+    }
+    return Error{ErrorCode::InvalidData, 0};
 }
 
 [[nodiscard]] Result<MatFile> decode_mat73(ByteRef bytes, const MatReadOptions& opts, Allocator* alloc) {

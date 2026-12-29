@@ -840,6 +840,196 @@ void test_matfile73_edge_cases_and_file_io() {
     keel::discard(keel::fs_remove(path));
 }
 
+class CountingByteReader final : public keel::ByteReader {
+public:
+    explicit CountingByteReader(keel::ByteRef bytes) noexcept : m_bytes(bytes) {}
+
+    [[nodiscard]] keel::u64 size() const noexcept override { return keel::as<keel::u64>(m_bytes.size()); }
+
+    [[nodiscard]] keel::Result<keel::usize> read_at(keel::u64 offset, keel::MutByteRef buf) const noexcept override {
+        if (buf.empty() || offset >= keel::as<keel::u64>(m_bytes.size())) return keel::usize{0};
+        const keel::usize off = keel::as<keel::usize>(offset);
+        const keel::usize avail = m_bytes.size() - off;
+        const keel::usize n = (buf.size() < avail) ? buf.size() : avail;
+        keel::mem_copy(buf.data(), m_bytes.data() + off, n);
+        bytes_read += n;
+        ++read_calls;
+        return n;
+    }
+
+    mutable keel::usize bytes_read = 0u;
+    mutable keel::usize read_calls = 0u;
+
+private:
+    keel::ByteRef m_bytes;
+};
+
+void test_toc_and_selective_variable_reader() {
+    using namespace keel::matfile;
+
+    // 1. MAT v4 TOC + selective read
+    {
+        keel::Array<MatVar> v4vars;
+        const keel::f64 a_vals[4] = {1.0, 2.0, 3.0, 4.0};
+        const keel::usize d22[2] = {2u, 2u};
+        v4vars.push_back(MatVar(keel::String::from("A"), MatArray::from_f64(d22, a_vals)));
+        const keel::c64 z_vals[2] = {keel::c64(5.0, -1.0), keel::c64(6.0, 2.5)};
+        const keel::usize d12[2] = {1u, 2u};
+        v4vars.push_back(MatVar(keel::String::from("Z"), MatArray::from_c64(d12, z_vals)));
+        v4vars.push_back(MatVar(keel::String::from("msg"), MatArray::from_string("hello_v4")));
+
+        MatWriteOptions w4;
+        w4.version = MatVersion::V4;
+        auto enc4 = encode(v4vars.as_ref(), w4);
+        CHECK(enc4.is_ok());
+        if (enc4.is_ok()) {
+            auto toc4 = decode_toc(enc4->as_ref());
+            CHECK(toc4.is_ok());
+            if (toc4.is_ok()) {
+                CHECK(toc4->version == MatVersion::V4);
+                CHECK(toc4->vars.size() == 3u);
+                CHECK(toc4->find("A")->kind == MatClass::Double && toc4->find("A")->rows() == 2u && toc4->find("A")->cols() == 2u);
+                CHECK(toc4->find("Z")->is_complex && toc4->find("Z")->approx_uncompressed_bytes == 32u);
+                CHECK(toc4->find("msg")->kind == MatClass::Char && toc4->find("msg")->cols() == 8u);
+
+                auto z_only = decode_variable(enc4->as_ref(), "Z");
+                CHECK(z_only.is_ok() && z_only->value.is_complex && z_only->value.imag_f64()[1] == 2.5);
+                auto missing = decode_variable(enc4->as_ref(), "nope");
+                CHECK(missing.is_err() && missing.error().code == keel::ErrorCode::NotFound);
+            }
+        }
+    }
+
+    // 2. MAT v6, v7, v7.3 TOC + streaming ByteReader + O(1) selective read
+    const MatVersion versions[3] = {MatVersion::V6, MatVersion::V7, MatVersion::V73};
+    auto tmp_res = keel::fs_temp_dir();
+    CHECK(tmp_res.is_ok());
+    if (!tmp_res.is_ok()) return;
+
+    for (keel::usize vi = 0u; vi < 3u; ++vi) {
+        const MatVersion ver = versions[vi];
+        keel::Array<MatVar> vars;
+
+        // Large numeric matrix (64,000 doubles = 512 KiB uncompressed) with pseudo-random non-trivial compressed payload
+        const keel::usize big_n = 64000u;
+        keel::Array<keel::f64> big_data(big_n, 0.0);
+        keel::u64 rng = 0x123456789ABCDEF0ULL;
+        for (keel::usize i = 0u; i < big_n; ++i) {
+            rng ^= rng << 13u;
+            rng ^= rng >> 7u;
+            rng ^= rng << 17u;
+            big_data[i] = keel::as<keel::f64>(rng & 0xFFFFFFULL) * 0.001;
+        }
+        const keel::usize big_dims[2] = {320u, 200u};
+        vars.push_back(MatVar(keel::String::from("huge"), MatArray::from_f64(big_dims, big_data.as_ref())));
+
+        // Complex single
+        const keel::c32 cf[3] = {keel::c32(1.5f, -2.0f), keel::c32(3.0f, 4.0f), keel::c32(-0.5f, 0.25f)};
+        const keel::usize d31[2] = {3u, 1u};
+        vars.push_back(MatVar(keel::String::from("csig"), MatArray::from_c32(d31, cf)));
+
+        // Custom object
+        const keel::StringRef obj_fields[2] = {"gain", "label"};
+        const keel::usize d11[2] = {1u, 1u};
+        MatArray obj = MatArray::make_object("FilterSpec", d11, obj_fields);
+        const keel::f64 gain_v[1] = {42.5};
+        *obj.field_mut("gain") = MatArray::from_f64(d11, gain_v);
+        *obj.field_mut("label") = MatArray::from_string("butter");
+        vars.push_back(MatVar(keel::String::from("filt"), keel::move(obj)));
+
+        // Multi-element struct array (1x3)
+        const keel::StringRef st_fields[1] = {"id"};
+        const keel::usize d13[2] = {1u, 3u};
+        MatArray st = MatArray::make_struct(d13, st_fields);
+        for (keel::usize k = 0u; k < 3u; ++k) {
+            const keel::f64 kv[1] = {keel::as<keel::f64>(k + 10u)};
+            *st.field_mut(k, 0u) = MatArray::from_f64(d11, kv);
+        }
+        vars.push_back(MatVar(keel::String::from("records"), keel::move(st)));
+
+        // Sparse matrix (4x5 with 2 nonzeros)
+        MatArray sp;
+        sp.kind = MatClass::Sparse;
+        sp.dims.push_back(4u);
+        sp.dims.push_back(5u);
+        sp.composite = keel::make_unique<MatComposite>();
+        sp.composite->sparse_nzmax = 2u;
+        sp.composite->sparse_ir.push_back(1u);
+        sp.composite->sparse_ir.push_back(3u);
+        const keel::u32 jc[6] = {0u, 1u, 1u, 1u, 2u, 2u};
+        for (keel::usize j = 0u; j < 6u; ++j) sp.composite->sparse_jc.push_back(jc[j]);
+        sp.data.resize(16u);
+        const keel::f64 spv[2] = {7.25, -9.5};
+        keel::mem_copy(sp.data.data(), spv, 16u);
+        vars.push_back(MatVar(keel::String::from("K"), keel::move(sp)));
+
+        MatWriteOptions wopts;
+        wopts.version = ver;
+        auto enc = encode(vars.as_ref(), wopts);
+        CHECK(enc.is_ok());
+        if (!enc.is_ok()) continue;
+
+        CountingByteReader creader(enc->as_ref());
+        auto toc_res = read_toc(creader);
+        CHECK(toc_res.is_ok());
+        if (!toc_res.is_ok()) continue;
+
+        const MatToc& toc = toc_res.value();
+        CHECK(toc.version == ver);
+        CHECK(toc.vars.size() == 5u);
+
+        // Verify streaming TOC skipped the ~512 KiB `huge` payload on v6 and v7!
+        if (ver == MatVersion::V6 || ver == MatVersion::V7) {
+            CHECK(creader.bytes_read < 8192u);
+        }
+
+        const auto huge_e = toc.find("huge");
+        CHECK(huge_e.has_value() && huge_e->kind == MatClass::Double && !huge_e->is_complex);
+        CHECK(huge_e.has_value() && huge_e->rows() == 320u && huge_e->cols() == 200u);
+        CHECK(huge_e.has_value() && huge_e->approx_uncompressed_bytes == big_n * 8u);
+
+        const auto csig_e = toc.find("csig");
+        CHECK(csig_e.has_value() && csig_e->kind == MatClass::Single && csig_e->is_complex);
+        CHECK(csig_e.has_value() && csig_e->approx_uncompressed_bytes == 3u * 4u * 2u);
+
+        const auto filt_e = toc.find("filt");
+        CHECK(filt_e.has_value() && filt_e->kind == MatClass::Object && filt_e->class_name.as_ref() == "FilterSpec");
+
+        const auto rec_e = toc.find("records");
+        CHECK(rec_e.has_value() && rec_e->kind == MatClass::Struct && rec_e->rows() == 1u && rec_e->cols() == 3u);
+
+        const auto k_e = toc.find("K");
+        CHECK(k_e.has_value() && k_e->kind == MatClass::Sparse && k_e->rows() == 4u && k_e->cols() == 5u);
+
+        // Selective O(1) read of `filt` via TOC entry without reading `huge`
+        creader.bytes_read = 0u;
+        if (filt_e.has_value()) {
+            auto filt_var = read_variable(creader, toc, *filt_e);
+            CHECK(filt_var.is_ok());
+            if (filt_var.is_ok()) {
+                CHECK(filt_var->value.kind == MatClass::Object);
+                CHECK(filt_var->value.object_class_name() == "FilterSpec");
+                CHECK(filt_var->value.field("gain")->as_f64()[0] == 42.5);
+                CHECK(filt_var->value.field("label")->to_ascii().as_ref() == "butter");
+            }
+            if (ver == MatVersion::V6 || ver == MatVersion::V7) {
+                CHECK(creader.bytes_read < 4096u);
+            }
+        }
+
+        // Disk file TOC + selective file variable read
+        const keel::String fpath = keel::path_join(tmp_res.value(), "keel_matfile_toc_selective.mat");
+        CHECK(write_file(fpath, vars.as_ref(), wopts).is_ok());
+        auto ftoc = read_file_toc(fpath);
+        CHECK(ftoc.is_ok() && ftoc->vars.size() == 5u);
+        auto fcsig = read_file_variable(fpath, "csig");
+        CHECK(fcsig.is_ok() && fcsig->value.is_complex && fcsig->value.as_f32()[0] == 1.5f && fcsig->value.imag_f32()[0] == -2.0f);
+        auto fmiss = read_file_variable(fpath, "does_not_exist");
+        CHECK(fmiss.is_err() && fmiss.error().code == keel::ErrorCode::NotFound);
+        keel::discard(keel::fs_remove(fpath));
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -849,7 +1039,7 @@ int main(int argc, char** argv) {
     if (argc == 4 && keel::StringRef(argv[1]) == "--generate") {
         return cli_generate(keel::StringRef(argv[2]), keel::StringRef(argv[3]));
     }
-    if (argc == 3 && keel::StringRef(argv[1]) == "--fuzz") {
+    if (argc == 3 && keel::StringRef(argv[2 - 1]) == "--fuzz") {
         return cli_fuzz_dir(keel::StringRef(argv[2]));
     }
 
@@ -860,6 +1050,7 @@ int main(int argc, char** argv) {
     test_matfile4_roundtrip();
     test_big_endian_and_file_io();
     test_malformed_and_safety_guards();
+    test_toc_and_selective_variable_reader();
 
     if (g_failures == 0) {
         keel::println("All keel::matfile tests passed.");

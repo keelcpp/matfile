@@ -3,6 +3,7 @@
 #include "keel/array.h"
 #include "keel/complex.h"
 #include "keel/core.h"
+#include "keel/io.h"
 #include "keel/md_ref.h"
 #include "keel/memory.h"
 #include "keel/optional.h"
@@ -255,6 +256,40 @@ struct MatFile {
     [[nodiscard]] Optional<MatArray&> find_mut(StringRef name) noexcept KEEL_LIFETIMEBOUND;
 };
 
+/// Metadata entry for a top-level variable in a MAT file Table of Contents (`MatToc`).
+struct MatVarTocEntry {
+    String name;
+    MatClass kind = MatClass::Double;
+    bool is_complex = false;
+    String class_name; // Populated when `kind == MatClass::Object`
+    Array<usize> dims;
+    usize approx_uncompressed_bytes = 0;
+    u64 file_offset = 0; // Top-level record offset in stream (v4/v6/v7; 0 for v7.3 HDF5)
+    u64 byte_len = 0;    // Top-level record byte length in stream (v4/v6/v7; 0 for v7.3 HDF5)
+
+    MatVarTocEntry() noexcept = default;
+    explicit MatVarTocEntry(Allocator* alloc) noexcept
+        : name(alloc), class_name(alloc), dims(alloc) {}
+
+    [[nodiscard]] usize rank() const noexcept { return dims.size(); }
+    [[nodiscard]] usize rows() const noexcept { return dims.size() >= 1 ? dims[0] : 0; }
+    [[nodiscard]] usize cols() const noexcept { return dims.size() >= 2 ? dims[1] : (dims.size() == 1 ? 1 : 0); }
+    [[nodiscard]] usize numel() const noexcept;
+};
+
+/// Fast Table of Contents of a MAT container (v4, v6, v7, or v7.3) decoded without loading matrix payloads.
+struct MatToc {
+    String header_text;
+    MatVersion version = MatVersion::V7;
+    bool big_endian = false;
+    Array<MatVarTocEntry> vars;
+
+    MatToc() noexcept = default;
+    explicit MatToc(Allocator* alloc) noexcept : header_text(alloc), vars(alloc) {}
+
+    [[nodiscard]] Optional<const MatVarTocEntry&> find(StringRef name) const noexcept KEEL_LIFETIMEBOUND;
+};
+
 // ============================================================================
 // 3. Codec Options & Public API
 // ============================================================================
@@ -271,8 +306,37 @@ struct MatWriteOptions {
     StringRef header_text = {};
 };
 
-/// Inspect raw bytes and detect whether they look like a MAT Level-5 or Level-4 file.
+/// Inspect raw bytes and detect whether they look like a MAT Level-5, Level-7.3, or Level-4 file.
 [[nodiscard]] Optional<MatVersion> detect_version(ByteRef bytes) noexcept;
+
+/// Read the Table of Contents of a MAT stream (v4, v6, v7, or v7.3) without decoding variable payloads.
+[[nodiscard]] Result<MatToc> read_toc(const ByteReader& reader, const MatReadOptions& opts = {},
+                                      Allocator* alloc = nullptr);
+
+/// Decode the Table of Contents of an in-memory MAT buffer without decoding variable payloads.
+[[nodiscard]] Result<MatToc> decode_toc(ByteRef bytes, const MatReadOptions& opts = {},
+                                        Allocator* alloc = nullptr);
+
+/// Read the Table of Contents of a `.mat` file on disk via streaming `keel::FileReader`.
+[[nodiscard]] Result<MatToc> read_file_toc(StringRef path, const MatReadOptions& opts = {},
+                                           Allocator* alloc = nullptr);
+
+/// Selectively read and decode a single top-level variable using a pre-parsed `MatToc` entry (O(1) offset jump on v4/v6/v7).
+[[nodiscard]] Result<MatVar> read_variable(const ByteReader& reader, const MatToc& toc,
+                                           const MatVarTocEntry& entry, const MatReadOptions& opts = {},
+                                           Allocator* alloc = nullptr);
+
+/// Selectively read and decode a single top-level variable by name (`ErrorCode::NotFound` if absent).
+[[nodiscard]] Result<MatVar> read_variable(const ByteReader& reader, StringRef name,
+                                           const MatReadOptions& opts = {}, Allocator* alloc = nullptr);
+
+/// Selectively decode a single top-level variable by name from an in-memory MAT buffer.
+[[nodiscard]] Result<MatVar> decode_variable(ByteRef bytes, StringRef name,
+                                             const MatReadOptions& opts = {}, Allocator* alloc = nullptr);
+
+/// Selectively read and decode a single top-level variable by name from a `.mat` file on disk.
+[[nodiscard]] Result<MatVar> read_file_variable(StringRef path, StringRef name,
+                                                const MatReadOptions& opts = {}, Allocator* alloc = nullptr);
 
 /// Decode a MAT Level-4 or Level-5 (v6/v7) binary buffer into a `MatFile`.
 [[nodiscard]] Result<MatFile> decode(ByteRef bytes, const MatReadOptions& opts = {},

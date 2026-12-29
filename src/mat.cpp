@@ -1779,14 +1779,548 @@ Optional<MatArray&> MatFile::find_mut(StringRef name) noexcept {
     return kNullOpt;
 }
 
+usize MatVarTocEntry::numel() const noexcept {
+    usize n = 0;
+    return checked_numel(ArrayRef<usize>(dims.data(), dims.size()), n) ? n : 0;
+}
+
+Optional<const MatVarTocEntry&> MatToc::find(StringRef name) const noexcept {
+    for (usize i = 0; i < vars.size(); ++i) {
+        if (vars[i].name.as_ref() == name) return vars[i];
+    }
+    return kNullOpt;
+}
+
 namespace detail {
 [[nodiscard]] bool is_mat73_bytes(ByteRef bytes) noexcept;
+[[nodiscard]] bool is_mat73_reader(const ByteReader& reader) noexcept;
+[[nodiscard]] Result<MatToc> read_mat73_toc(const ByteReader& reader, const MatReadOptions& opts, Allocator* alloc);
+[[nodiscard]] Result<MatVar> read_mat73_variable(const ByteReader& reader, StringRef name,
+                                                 const MatReadOptions& opts, Allocator* alloc);
 [[nodiscard]] Result<MatFile> decode_mat73(ByteRef bytes, const MatReadOptions& opts, Allocator* alloc);
 [[nodiscard]] Optional<Result<MatFile>> try_read_mat73_file(StringRef path, const MatReadOptions& opts,
                                                             Allocator* alloc);
 [[nodiscard]] Result<Array<u8>> encode_mat73(ArrayRef<MatVar> vars, const MatWriteOptions& opts, Allocator* alloc);
 [[nodiscard]] Error write_mat73_file(StringRef path, ArrayRef<MatVar> vars, const MatWriteOptions& opts);
 } // namespace detail
+
+namespace {
+
+inline constexpr usize kMat5TocInitialPrefixBytes = 512u;
+inline constexpr usize kMat5TocMaxHeaderBytes = 32768u;
+inline constexpr usize kMat7TocCompressedChunkBytes = 256u;
+
+[[nodiscard]] u32 peek_u32_endian(const u8* p, bool big_endian) noexcept {
+    if (big_endian) {
+        return (as<u32>(p[0]) << 24) | (as<u32>(p[1]) << 16) |
+               (as<u32>(p[2]) << 8) | as<u32>(p[3]);
+    }
+    return as<u32>(p[0]) | (as<u32>(p[1]) << 8) |
+           (as<u32>(p[2]) << 16) | (as<u32>(p[3]) << 24);
+}
+
+[[nodiscard]] Optional<MatClass> mx_class_to_mat_class(u8 array_class, bool is_logical) noexcept {
+    if (array_class == kMxCellClass) return MatClass::Cell;
+    if (array_class == kMxStructClass) return MatClass::Struct;
+    if (array_class == kMxObjectClass) return MatClass::Object;
+    if (array_class == kMxSparseClass) return MatClass::Sparse;
+    if (array_class == kMxCharClass) return MatClass::Char;
+    if (is_logical) {
+        switch (array_class) {
+            case kMxDoubleClass:
+            case kMxSingleClass:
+            case kMxInt8Class:
+            case kMxUint8Class:
+            case kMxInt16Class:
+            case kMxUint16Class:
+            case kMxInt32Class:
+            case kMxUint32Class:
+            case kMxInt64Class:
+            case kMxUint64Class:
+                return MatClass::Logical;
+            default:
+                return kNullOpt;
+        }
+    }
+    switch (array_class) {
+        case kMxDoubleClass: return MatClass::Double;
+        case kMxSingleClass: return MatClass::Single;
+        case kMxInt8Class:   return MatClass::Int8;
+        case kMxUint8Class:  return MatClass::Uint8;
+        case kMxInt16Class:  return MatClass::Int16;
+        case kMxUint16Class: return MatClass::Uint16;
+        case kMxInt32Class:  return MatClass::Int32;
+        case kMxUint32Class: return MatClass::Uint32;
+        case kMxInt64Class:  return MatClass::Int64;
+        case kMxUint64Class: return MatClass::Uint64;
+        default:             return kNullOpt;
+    }
+}
+
+enum class HeaderParseStatus : u8 {
+    Ok = 0,
+    NeedMoreBytes = 1,
+    Error = 2,
+};
+
+[[nodiscard]] HeaderParseStatus parse_mat5_header_prefix(const u8* body, usize avail_body, usize full_matrix_bc,
+                                                         bool big_endian, const MatReadOptions& opts,
+                                                         MatVarTocEntry& out, Allocator* alloc, Error& out_err) {
+    if (full_matrix_bc == 0u) {
+        out.name.clear();
+        out.kind = MatClass::Double;
+        out.is_complex = false;
+        out.dims.clear();
+        out.dims.push_back(0u);
+        out.dims.push_back(0u);
+        out.approx_uncompressed_bytes = 0u;
+        return HeaderParseStatus::Ok;
+    }
+
+    usize cur = 0u;
+    auto next_subtag = [&](u32& out_type, u32& out_bc, const u8*& out_payload) noexcept -> HeaderParseStatus {
+        if (cur > full_matrix_bc || full_matrix_bc - cur < 8u) {
+            out_err = ErrorCode::EndOfFile;
+            return HeaderParseStatus::Error;
+        }
+        if (cur > avail_body || avail_body - cur < 8u) {
+            return HeaderParseStatus::NeedMoreBytes;
+        }
+        const u32 tag0 = peek_u32_endian(body + cur, big_endian);
+        if ((tag0 >> 16) != 0u) {
+            out_type = tag0 & 0xFFFFu;
+            out_bc = (tag0 >> 16) & 0xFFFFu;
+            if (out_bc > 4u) {
+                out_err = ErrorCode::InvalidData;
+                return HeaderParseStatus::Error;
+            }
+            out_payload = body + cur + 4u;
+            cur += 8u;
+            return HeaderParseStatus::Ok;
+        }
+        out_type = tag0;
+        out_bc = peek_u32_endian(body + cur + 4u, big_endian);
+        const usize rem_full = full_matrix_bc - cur - 8u;
+        if (as<usize>(out_bc) > rem_full) {
+            out_err = ErrorCode::InvalidData;
+            return HeaderParseStatus::Error;
+        }
+        if (as<usize>(out_bc) > avail_body - cur - 8u) {
+            return HeaderParseStatus::NeedMoreBytes;
+        }
+        out_payload = body + cur + 8u;
+        usize padded = (as<usize>(out_bc) + 7u) & ~usize{7u};
+        if (padded > rem_full) padded = as<usize>(out_bc);
+        cur += 8u + padded;
+        return HeaderParseStatus::Ok;
+    };
+
+    // 1. Array Flags
+    u32 flags_type = 0u, flags_bc = 0u;
+    const u8* flags_payload = nullptr;
+    if (const auto st = next_subtag(flags_type, flags_bc, flags_payload); st != HeaderParseStatus::Ok) return st;
+    if (flags_bc < 4u || flags_payload == nullptr) {
+        out_err = ErrorCode::InvalidData;
+        return HeaderParseStatus::Error;
+    }
+    const u32 flags_word = peek_u32_endian(flags_payload, big_endian);
+    const u32 nzmax_word = (flags_bc >= 8u) ? peek_u32_endian(flags_payload + 4u, big_endian) : 0u;
+    const u8 array_class = as<u8>(flags_word & 0xFFu);
+    const u8 flags = as<u8>((flags_word >> 8) & 0xFFu);
+    const bool is_logical = (flags & kMat5FlagLogical) != 0u;
+    const bool is_complex = (flags & kMat5FlagComplex) != 0u;
+
+    const auto kind_opt = mx_class_to_mat_class(array_class, is_logical);
+    if (!kind_opt.has_value()) {
+        out_err = ErrorCode::InvalidData;
+        return HeaderParseStatus::Error;
+    }
+
+    // 2. Dimensions Array
+    u32 dims_type = 0u, dims_bc = 0u;
+    const u8* dims_payload = nullptr;
+    if (const auto st = next_subtag(dims_type, dims_bc, dims_payload); st != HeaderParseStatus::Ok) return st;
+    const usize raw_nd = as<usize>(dims_bc) / sizeof(i32);
+    if (raw_nd > opts.max_rank) {
+        out_err = ErrorCode::OutOfRange;
+        return HeaderParseStatus::Error;
+    }
+    const usize nd = (raw_nd < 2u) ? 2u : raw_nd;
+
+    out.dims.clear();
+    out.dims.resize(nd);
+    usize n_elems = 1u;
+    for (usize i = 0u; i < nd; ++i) {
+        usize di = 1u;
+        if (i < raw_nd) {
+            if (dims_payload == nullptr) {
+                out_err = ErrorCode::InvalidData;
+                return HeaderParseStatus::Error;
+            }
+            const i32 raw_dim = as<i32>(peek_u32_endian(dims_payload + i * 4u, big_endian));
+            if (raw_dim < 0) {
+                out_err = ErrorCode::InvalidData;
+                return HeaderParseStatus::Error;
+            }
+            di = as<usize>(raw_dim);
+        }
+        out.dims[i] = di;
+        if (!checked_mul(n_elems, di, n_elems)) {
+            out_err = ErrorCode::OutOfRange;
+            return HeaderParseStatus::Error;
+        }
+    }
+
+    // 3. Array Name
+    u32 name_type = 0u, name_bc = 0u;
+    const u8* name_payload = nullptr;
+    if (const auto st = next_subtag(name_type, name_bc, name_payload); st != HeaderParseStatus::Ok) return st;
+    out.name.clear();
+    if (name_bc > 0u && name_payload != nullptr) {
+        out.name = String::from(StringRef(reinterpret_cast<const char*>(name_payload), name_bc), alloc);
+        while (!out.name.empty() && out.name.back() == '\0') out.name.pop_back();
+    }
+
+    // 4. Optional Object Class Name
+    out.class_name.clear();
+    if (array_class == kMxObjectClass) {
+        u32 cname_type = 0u, cname_bc = 0u;
+        const u8* cname_payload = nullptr;
+        if (const auto st = next_subtag(cname_type, cname_bc, cname_payload); st != HeaderParseStatus::Ok) return st;
+        if (cname_bc > 0u && cname_payload != nullptr) {
+            out.class_name = String::from(StringRef(reinterpret_cast<const char*>(cname_payload), cname_bc), alloc);
+            while (!out.class_name.empty() && out.class_name.back() == '\0') out.class_name.pop_back();
+        }
+    }
+
+    out.kind = *kind_opt;
+    out.is_complex = (out.kind != MatClass::Char && out.kind != MatClass::Cell &&
+                      out.kind != MatClass::Struct && out.kind != MatClass::Object)
+                         ? is_complex
+                         : false;
+
+    const usize elem_sz = class_element_bytes(out.kind);
+    if (elem_sz > 0u) {
+        usize plane_bytes = 0u;
+        if (checked_mul(n_elems, elem_sz, plane_bytes)) {
+            usize total_bytes = plane_bytes;
+            if (out.is_complex && !checked_mul(plane_bytes, usize{2u}, total_bytes)) {
+                total_bytes = plane_bytes;
+            }
+            out.approx_uncompressed_bytes = total_bytes;
+        }
+    } else if (out.kind == MatClass::Sparse) {
+        const usize nz = as<usize>(nzmax_word);
+        const usize val_sz = (is_logical ? usize{1u} : usize{8u}) * (out.is_complex ? usize{2u} : usize{1u});
+        usize nz_bytes = 0u;
+        if (checked_mul(nz, val_sz + 4u, nz_bytes)) {
+            out.approx_uncompressed_bytes = nz_bytes + (out.cols() + 1u) * 4u;
+        }
+    } else {
+        out.approx_uncompressed_bytes = (full_matrix_bc > cur) ? (full_matrix_bc - cur) : 0u;
+    }
+    return HeaderParseStatus::Ok;
+}
+
+struct StreamMat5TopTag {
+    u32 type = 0u;
+    u32 byte_count = 0u;
+    u64 payload_offset = 0u;
+    u64 next_pos = 0u;
+};
+
+[[nodiscard]] Result<StreamMat5TopTag> read_mat5_top_tag_stream(const ByteReader& reader, u64 pos, u64 file_len,
+                                                                bool big_endian) {
+    if (pos > file_len || file_len - pos < 8u) return ErrorCode::EndOfFile;
+    u8 hdr8[8] = {};
+    KEEL_TRY(reader.read_exact(pos, MutByteRef(hdr8, 8u)));
+    const u32 tag0 = peek_u32_endian(hdr8, big_endian);
+
+    StreamMat5TopTag t;
+    if ((tag0 >> 16) != 0u) {
+        t.type = tag0 & 0xFFFFu;
+        t.byte_count = (tag0 >> 16) & 0xFFFFu;
+        if (t.byte_count > 4u) return ErrorCode::InvalidData;
+        t.payload_offset = pos + 4u;
+        t.next_pos = pos + 8u;
+        return t;
+    }
+
+    t.type = tag0;
+    t.byte_count = peek_u32_endian(hdr8 + 4u, big_endian);
+    const u64 bc = as<u64>(t.byte_count);
+    const u64 avail_after_hdr = file_len - pos - 8u;
+    if (bc > avail_after_hdr) return ErrorCode::InvalidData;
+    t.payload_offset = pos + 8u;
+
+    u64 padded = (bc + 7u) & ~u64{7u};
+    if (t.type == kMiCompressed) {
+        const u64 unpadded_end = pos + 8u + bc;
+        if (unpadded_end == file_len) {
+            padded = bc;
+        } else if (file_len - unpadded_end >= 8u) {
+            u8 peek4[4] = {};
+            if (reader.read_exact(unpadded_end, MutByteRef(peek4, 4u)).is_ok()) {
+                const u32 next_type = peek_u32_endian(peek4, big_endian);
+                if (next_type == kMiCompressed || next_type == kMiMatrix) {
+                    padded = bc;
+                }
+            }
+        }
+    }
+    if (padded > avail_after_hdr) padded = bc;
+    t.next_pos = pos + 8u + padded;
+    return t;
+}
+
+[[nodiscard]] Result<MatVarTocEntry> inspect_mat5_top_tag_toc(const ByteReader& reader, u64 tag_pos,
+                                                              const StreamMat5TopTag& top, bool big_endian,
+                                                              const MatReadOptions& opts, Allocator* dst_alloc) {
+    MatVarTocEntry entry(dst_alloc);
+    entry.file_offset = tag_pos;
+    entry.byte_len = top.next_pos - tag_pos;
+
+    ArenaTemp scratch = get_scratch(dst_alloc);
+    if (top.type == kMiMatrix) {
+        const usize full_bc = as<usize>(top.byte_count);
+        usize fetch_n = keel::min(full_bc, kMat5TocInitialPrefixBytes);
+        Array<u8> buf(scratch.allocator());
+        while (true) {
+            buf.resize(fetch_n);
+            if (fetch_n > 0u) {
+                KEEL_TRY(reader.read_exact(top.payload_offset, buf.as_mut_ref()));
+            }
+            Error perr = Error::ok();
+            const HeaderParseStatus st =
+                parse_mat5_header_prefix(buf.data(), buf.size(), full_bc, big_endian, opts, entry, dst_alloc, perr);
+            if (st == HeaderParseStatus::Ok) return entry;
+            if (st == HeaderParseStatus::Error) return perr;
+            if (fetch_n >= full_bc || fetch_n >= kMat5TocMaxHeaderBytes) return ErrorCode::InvalidData;
+            fetch_n = keel::min(full_bc, kMat5TocMaxHeaderBytes);
+        }
+    }
+
+    if (top.type == kMiCompressed) {
+        if (top.byte_count == 0u) return ErrorCode::InvalidData;
+        keel::compress::InflateOptions iopts;
+        iopts.max_output_bytes = kMat5TocMaxHeaderBytes + 512u;
+        keel::compress::InflateStream infl(keel::compress::StreamFormat::Zlib, iopts, scratch.allocator());
+
+        Array<u8> prefix(scratch.allocator());
+        prefix.reserve(kMat5TocInitialPrefixBytes);
+        u8 cchunk[kMat7TocCompressedChunkBytes];
+        u64 c_rem = as<u64>(top.byte_count);
+        u64 c_off = top.payload_offset;
+        bool hit_cap = false;
+
+        while (c_rem > 0u && !hit_cap) {
+            const usize step = as<usize>(keel::min<u64>(c_rem, kMat7TocCompressedChunkBytes));
+            KEEL_TRY(reader.read_exact(c_off, MutByteRef(cchunk, step)));
+            c_off += step;
+            c_rem -= step;
+
+            const Error uerr = infl.update(ByteRef(cchunk, step));
+            if (!uerr.is_ok()) {
+                if (uerr.code == ErrorCode::OutOfRange) {
+                    hit_cap = true;
+                } else {
+                    return uerr;
+                }
+            }
+            Array<u8> piece = infl.take_output();
+            if (!piece.empty()) prefix.append(piece.as_ref());
+
+            if (prefix.size() >= 8u) {
+                const u32 inner_type = peek_u32_endian(prefix.data(), big_endian);
+                if (inner_type != kMiMatrix) return ErrorCode::InvalidData;
+                const usize inner_bc = as<usize>(peek_u32_endian(prefix.data() + 4u, big_endian));
+                if (opts.max_decompress_bytes > 0u && inner_bc > opts.max_decompress_bytes) {
+                    return ErrorCode::OutOfRange;
+                }
+                Error perr = Error::ok();
+                const HeaderParseStatus st = parse_mat5_header_prefix(
+                    prefix.data() + 8u, prefix.size() - 8u, inner_bc, big_endian, opts, entry, dst_alloc, perr);
+                if (st == HeaderParseStatus::Ok) return entry;
+                if (st == HeaderParseStatus::Error) return perr;
+            }
+        }
+
+        if (prefix.size() < 8u) return ErrorCode::EndOfFile;
+        const u32 inner_type = peek_u32_endian(prefix.data(), big_endian);
+        if (inner_type != kMiMatrix) return ErrorCode::InvalidData;
+        const usize inner_bc = as<usize>(peek_u32_endian(prefix.data() + 4u, big_endian));
+        Error perr = Error::ok();
+        const HeaderParseStatus st = parse_mat5_header_prefix(
+            prefix.data() + 8u, prefix.size() - 8u, inner_bc, big_endian, opts, entry, dst_alloc, perr);
+        if (st == HeaderParseStatus::Ok) return entry;
+        return (st == HeaderParseStatus::Error) ? perr : Error{ErrorCode::EndOfFile, 0};
+    }
+
+    return entry;
+}
+
+[[nodiscard]] Result<MatToc> read_mat4_toc(const ByteReader& reader, Allocator* dst_alloc) {
+    const u64 file_len = reader.size();
+    if (file_len < 20u) return ErrorCode::EndOfFile;
+
+    u8 probe[280] = {};
+    KEEL_TRY_ASSIGN(usize probe_n, reader.read_at(0u, MutByteRef(probe, sizeof(probe))));
+    bool is_be = false;
+    if (!looks_like_mat4_header(ArrayRef<u8>(probe, probe_n), is_be)) {
+        return ErrorCode::InvalidData;
+    }
+
+    auto read_i32 = [is_be](const u8* src) noexcept -> i32 {
+        return as<i32>(peek_u32_endian(src, is_be));
+    };
+
+    MatToc toc(dst_alloc);
+    toc.version = MatVersion::V4;
+    toc.big_endian = is_be;
+
+    u64 pos = 0u;
+    while (pos < file_len) {
+        if (file_len - pos < 20u) return ErrorCode::EndOfFile;
+        u8 hdr20[20] = {};
+        KEEL_TRY(reader.read_exact(pos, MutByteRef(hdr20, 20u)));
+
+        const i32 m_type = read_i32(hdr20);
+        const i32 rows = read_i32(hdr20 + 4);
+        const i32 cols = read_i32(hdr20 + 8);
+        const i32 imagf = read_i32(hdr20 + 12);
+        const i32 namlen = read_i32(hdr20 + 16);
+
+        if (m_type < 0) return ErrorCode::InvalidData;
+        const i32 m_endian = m_type / 1000;
+        const i32 m_format = (m_type / 100) % 10;
+        const i32 p_type = (m_type / 10) % 10;
+        const i32 t_type = m_type % 10;
+
+        if (m_endian != (is_be ? 1 : 0)) return ErrorCode::NotSupported;
+        if (m_format != 0 || p_type > 5 || t_type > 2) return ErrorCode::InvalidData;
+        if (t_type == 2) return ErrorCode::NotSupported;
+        if (rows < 0 || cols < 0 || (imagf != 0 && imagf != 1) || namlen <= 0 || namlen > 256) {
+            return ErrorCode::InvalidData;
+        }
+
+        const usize name_bytes = as<usize>(namlen);
+        if (as<u64>(name_bytes) > file_len - pos - 20u) return ErrorCode::EndOfFile;
+        u8 name_buf[256] = {};
+        KEEL_TRY(reader.read_exact(pos + 20u, MutByteRef(name_buf, name_bytes)));
+
+        usize actual_name_len = name_bytes;
+        for (usize i = 0u; i < name_bytes; ++i) {
+            if (name_buf[i] == 0u) {
+                actual_name_len = i;
+                break;
+            }
+        }
+        if (actual_name_len == name_bytes) return ErrorCode::InvalidData;
+
+        const usize r_sz = as<usize>(rows);
+        const usize c_sz = as<usize>(cols);
+        usize n_elems = 0u;
+        if (!checked_mul(r_sz, c_sz, n_elems)) return ErrorCode::OutOfRange;
+
+        MatClass kind = MatClass::Double;
+        usize src_elem_sz = 8u;
+        if (p_type == 1) { kind = MatClass::Single; src_elem_sz = 4u; }
+        else if (p_type == 2) { kind = MatClass::Int32; src_elem_sz = 4u; }
+        else if (p_type == 3) { kind = MatClass::Int16; src_elem_sz = 2u; }
+        else if (p_type == 4) { kind = MatClass::Uint16; src_elem_sz = 2u; }
+        else if (p_type == 5) { kind = MatClass::Uint8; src_elem_sz = 1u; }
+        if (t_type == 1) kind = MatClass::Char;
+
+        usize plane_bytes = 0u;
+        if (!checked_mul(n_elems, src_elem_sz, plane_bytes)) return ErrorCode::OutOfRange;
+        usize req_bytes = plane_bytes;
+        const bool is_complex = (kind != MatClass::Char && imagf == 1);
+        if (is_complex && !checked_mul(plane_bytes, usize{2u}, req_bytes)) return ErrorCode::OutOfRange;
+
+        const u64 hdr_and_name = 20u + as<u64>(name_bytes);
+        if (as<u64>(req_bytes) > file_len - pos - hdr_and_name) return ErrorCode::EndOfFile;
+        const u64 rec_len = hdr_and_name + as<u64>(req_bytes);
+
+        if (actual_name_len > 0u) {
+            MatVarTocEntry entry(dst_alloc);
+            entry.name = String::from(StringRef(reinterpret_cast<const char*>(name_buf), actual_name_len), dst_alloc);
+            entry.kind = kind;
+            entry.is_complex = is_complex;
+            entry.dims.push_back(r_sz);
+            entry.dims.push_back(c_sz);
+            const usize mem_elem_sz = class_element_bytes(kind);
+            usize approx = 0u;
+            if (checked_mul(n_elems, mem_elem_sz * (is_complex ? 2u : 1u), approx)) {
+                entry.approx_uncompressed_bytes = approx;
+            }
+            entry.file_offset = pos;
+            entry.byte_len = rec_len;
+            toc.vars.push_back(keel::move(entry));
+        }
+
+        pos += rec_len;
+    }
+
+    if (toc.vars.empty()) return ErrorCode::InvalidData;
+    return toc;
+}
+
+[[nodiscard]] Result<MatVar> decode_mat5_single_record(const ByteReader& reader, u64 file_offset, u64 byte_len,
+                                                       bool big_endian, StringRef target_name,
+                                                       const MatReadOptions& opts, Allocator* dst_alloc) {
+    if (byte_len < 8u || byte_len > as<u64>(Limits<usize>::kMax)) return ErrorCode::InvalidArgument;
+    if (file_offset > reader.size() || byte_len > reader.size() - file_offset) return ErrorCode::EndOfFile;
+
+    ArenaTemp scratch = get_scratch(dst_alloc);
+    ByteRef slice{};
+    Array<u8> owned_buf(scratch.allocator());
+    const ByteRef contig = reader.contiguous_view();
+    if (!contig.empty() && as<usize>(file_offset) + as<usize>(byte_len) <= contig.size()) {
+        slice = ByteRef(contig.data() + as<usize>(file_offset), as<usize>(byte_len));
+    } else {
+        owned_buf.resize(as<usize>(byte_len));
+        KEEL_TRY(reader.read_exact(file_offset, owned_buf.as_mut_ref()));
+        slice = owned_buf.as_ref();
+    }
+
+    MatReader mr(slice.data(), slice.size(), big_endian);
+    KEEL_TRY_ASSIGN(MatTag tag, mr.read_tag());
+
+    if (tag.type == kMiCompressed) {
+        keel::compress::InflateOptions iopts;
+        iopts.max_output_bytes = opts.max_decompress_bytes;
+        const usize cap_bound = (opts.max_decompress_bytes > 0u)
+                                    ? opts.max_decompress_bytes
+                                    : keel::compress::kDefaultMaxDecompressBytes;
+        iopts.expected_size_hint =
+            keel::min(cap_bound, keel::max<usize>(as<usize>(tag.byte_count) * 4u, usize{256u}));
+        KEEL_TRY_ASSIGN(Array<u8> decomp,
+                        keel::compress::zlib_decompress(ArrayRef<u8>(tag.payload, tag.byte_count), iopts,
+                                                        scratch.allocator()));
+        MatReader dr(decomp.data(), decomp.size(), big_endian);
+        while (!dr.eof()) {
+            if (dr.remaining() < 8u) break;
+            KEEL_TRY_ASSIGN(MatVar item, decode_mat5_matrix(dr, opts, dst_alloc, 0u));
+            if (target_name.empty() || item.name.as_ref() == target_name) {
+                return item;
+            }
+        }
+        return ErrorCode::NotFound;
+    }
+
+    if (tag.type == kMiMatrix) {
+        KEEL_TRY_ASSIGN(MatVar item,
+                        decode_mat5_matrix_payload(tag.payload, tag.byte_count, big_endian, opts, dst_alloc, 0u));
+        if (!target_name.empty() && item.name.as_ref() != target_name) {
+            return ErrorCode::NotFound;
+        }
+        return item;
+    }
+
+    return ErrorCode::InvalidData;
+}
+
+} // namespace
 
 // ============================================================================
 // Public Codec Entry Points
@@ -1810,6 +2344,121 @@ Optional<MatVersion> detect_version(ByteRef bytes) noexcept {
     bool mat4_be = false;
     if (looks_like_mat4_header(bytes, mat4_be)) return MatVersion::V4;
     return {};
+}
+
+Result<MatToc> read_toc(const ByteReader& reader, const MatReadOptions& opts, Allocator* alloc) {
+    Allocator* dst_alloc = resolve_alloc(alloc);
+    const u64 file_len = reader.size();
+    if (file_len < 8u) return ErrorCode::EndOfFile;
+    if (detail::is_mat73_reader(reader)) {
+        return detail::read_mat73_toc(reader, opts, dst_alloc);
+    }
+    if (file_len < 16u) return ErrorCode::EndOfFile;
+
+    if (file_len >= 128u) {
+        u8 hdr128[128] = {};
+        KEEL_TRY(reader.read_exact(0u, MutByteRef(hdr128, 128u)));
+        if ((hdr128[126] == as<u8>('I') && hdr128[127] == as<u8>('M')) ||
+            (hdr128[126] == as<u8>('M') && hdr128[127] == as<u8>('I'))) {
+            const bool is_be = (hdr128[126] == as<u8>('M') && hdr128[127] == as<u8>('I'));
+
+            MatToc toc(dst_alloc);
+            toc.big_endian = is_be;
+            toc.version = MatVersion::V6;
+            {
+                usize hlen = 116u;
+                while (hlen > 0u && (hdr128[hlen - 1u] == 0u || hdr128[hlen - 1u] == as<u8>(' '))) --hlen;
+                toc.header_text = String::from(StringRef(reinterpret_cast<const char*>(hdr128), hlen), dst_alloc);
+            }
+
+            u64 pos = 128u;
+            while (pos < file_len) {
+                if (file_len - pos < 8u) break;
+                KEEL_TRY_ASSIGN(StreamMat5TopTag top, read_mat5_top_tag_stream(reader, pos, file_len, is_be));
+                if (top.type == kMiCompressed) {
+                    toc.version = MatVersion::V7;
+                }
+                if (top.type == kMiCompressed || top.type == kMiMatrix) {
+                    KEEL_TRY_ASSIGN(MatVarTocEntry entry,
+                                    inspect_mat5_top_tag_toc(reader, pos, top, is_be, opts, dst_alloc));
+                    if (!entry.name.empty()) {
+                        toc.vars.push_back(keel::move(entry));
+                    }
+                }
+                pos = top.next_pos;
+            }
+
+            if (toc.vars.empty()) return ErrorCode::InvalidData;
+            return toc;
+        }
+    }
+
+    return read_mat4_toc(reader, dst_alloc);
+}
+
+Result<MatToc> decode_toc(ByteRef bytes, const MatReadOptions& opts, Allocator* alloc) {
+    MemoryReader mr(bytes);
+    return read_toc(mr, opts, alloc);
+}
+
+Result<MatToc> read_file_toc(StringRef path, const MatReadOptions& opts, Allocator* alloc) {
+    KEEL_TRY_ASSIGN(FileReader fr, FileReader::open(path));
+    return read_toc(fr, opts, alloc);
+}
+
+Result<MatVar> read_variable(const ByteReader& reader, const MatToc& toc, const MatVarTocEntry& entry,
+                             const MatReadOptions& opts, Allocator* alloc) {
+    Allocator* dst_alloc = resolve_alloc(alloc);
+    if (toc.version == MatVersion::V73) {
+        return detail::read_mat73_variable(reader, entry.name.as_ref(), opts, dst_alloc);
+    }
+    if (toc.version == MatVersion::V4) {
+        if (entry.byte_len < 20u || entry.byte_len > as<u64>(Limits<usize>::kMax)) {
+            return ErrorCode::InvalidArgument;
+        }
+        if (entry.file_offset > reader.size() || entry.byte_len > reader.size() - entry.file_offset) {
+            return ErrorCode::EndOfFile;
+        }
+        ArenaTemp scratch = get_scratch(dst_alloc);
+        Array<u8> rec(scratch.allocator());
+        rec.resize(as<usize>(entry.byte_len));
+        KEEL_TRY(reader.read_exact(entry.file_offset, rec.as_mut_ref()));
+        KEEL_TRY_ASSIGN(MatFile mf, decode_mat4(rec.as_ref(), dst_alloc));
+        if (mf.vars.empty()) return ErrorCode::NotFound;
+        return keel::move(mf.vars[0]);
+    }
+    return decode_mat5_single_record(reader, entry.file_offset, entry.byte_len, toc.big_endian,
+                                     entry.name.as_ref(), opts, dst_alloc);
+}
+
+Result<MatVar> read_variable(const ByteReader& reader, StringRef name, const MatReadOptions& opts,
+                             Allocator* alloc) {
+    if (name.empty()) return ErrorCode::NotFound;
+    Allocator* dst_alloc = resolve_alloc(alloc);
+    if (reader.size() < 8u) return ErrorCode::EndOfFile;
+    if (detail::is_mat73_reader(reader)) {
+        return detail::read_mat73_variable(reader, name, opts, dst_alloc);
+    }
+    ArenaTemp scratch = get_scratch(dst_alloc);
+    KEEL_TRY_ASSIGN(MatToc toc, read_toc(reader, opts, scratch.allocator()));
+    const MatVarTocEntry* found = nullptr;
+    for (usize i = 0u; i < toc.vars.size(); ++i) {
+        if (toc.vars[i].name.as_ref() == name) {
+            found = &toc.vars[i]; // MATLAB load semantics: last occurrence wins if duplicate names exist
+        }
+    }
+    if (found == nullptr) return ErrorCode::NotFound;
+    return read_variable(reader, toc, *found, opts, dst_alloc);
+}
+
+Result<MatVar> decode_variable(ByteRef bytes, StringRef name, const MatReadOptions& opts, Allocator* alloc) {
+    MemoryReader mr(bytes);
+    return read_variable(mr, name, opts, alloc);
+}
+
+Result<MatVar> read_file_variable(StringRef path, StringRef name, const MatReadOptions& opts, Allocator* alloc) {
+    KEEL_TRY_ASSIGN(FileReader fr, FileReader::open(path));
+    return read_variable(fr, name, opts, alloc);
 }
 
 Result<MatFile> decode(ByteRef bytes, const MatReadOptions& opts, Allocator* alloc) {
