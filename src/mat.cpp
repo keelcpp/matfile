@@ -1,6 +1,9 @@
 #include "keel/matfile.h"
 
+#include "mat_mcos.hpp"
+
 #include "keel/arena.h"
+#include "keel/bits.h"
 #include "keel/compress.h"
 #include "keel/fs.h"
 #include "keel/math.h"
@@ -47,6 +50,8 @@ enum Mat5ArrayClass : u8 {
     kMxUint32Class = 13,
     kMxInt64Class = 14,
     kMxUint64Class = 15,
+    kMxFunctionClass = 16,
+    kMxOpaqueClass = 17,
 };
 
 inline constexpr u8 kMat5FlagLogical = 0x02u;
@@ -748,6 +753,61 @@ public:
     const bool is_logical = (flags & kMat5FlagLogical) != 0u;
     const bool is_complex = (flags & kMat5FlagComplex) != 0u;
 
+    // Special MAT5 mxOPAQUE_CLASS (17, MCOS / Java / Handle): omits Dimensions subtag!
+    if (array_class == kMxOpaqueClass) {
+        MatVar var(alloc);
+        KEEL_TRY_ASSIGN(MatTag name_tag, ir.read_tag());
+        if (name_tag.byte_count > 0u && name_tag.payload != nullptr) {
+            var.name = String::from(
+                StringRef(reinterpret_cast<const char*>(name_tag.payload), name_tag.byte_count), alloc);
+            while (!var.name.empty() && var.name.back() == '\0') var.name.pop_back();
+        }
+        KEEL_TRY_ASSIGN(MatTag sys_tag, ir.read_tag());
+        StringRef sys_str{};
+        if (sys_tag.byte_count > 0u && sys_tag.payload != nullptr) {
+            usize slen = sys_tag.byte_count;
+            while (slen > 0u && sys_tag.payload[slen - 1u] == 0u) --slen;
+            sys_str = StringRef(reinterpret_cast<const char*>(sys_tag.payload), slen);
+        }
+        KEEL_TRY_ASSIGN(MatTag cname_tag, ir.read_tag());
+        String cls_name(alloc);
+        if (cname_tag.byte_count > 0u && cname_tag.payload != nullptr) {
+            cls_name = String::from(
+                StringRef(reinterpret_cast<const char*>(cname_tag.payload), cname_tag.byte_count), alloc);
+            while (!cls_name.empty() && cls_name.back() == '\0') cls_name.pop_back();
+        }
+        KEEL_TRY_ASSIGN(MatVar meta_var, decode_mat5_matrix(ir, opts, alloc, depth + 1u));
+        if (cls_name.as_ref() == "FileWrapper__" && meta_var.value.kind == MatClass::Cell) {
+            meta_var.name = keel::move(var.name);
+            return meta_var;
+        }
+
+        var.value.kind = MatClass::Object;
+        var.value.composite = make_unique_in<MatComposite>(alloc, alloc);
+        var.value.composite->class_name = keel::move(cls_name);
+
+        if (sys_str == "MCOS" && meta_var.value.data.size() >= 24u && (meta_var.value.data.size() & 3u) == 0u) {
+            ArenaTemp scratch = get_scratch(alloc);
+            const usize wcount = meta_var.value.data.size() / 4u;
+            Array<u32> words(wcount, 0u, scratch.allocator());
+            for (usize i = 0u; i < wcount; ++i) {
+                mem_copy(&words[i], meta_var.value.data.data() + i * 4u, 4u);
+            }
+            if (!detail::parse_mcos_ref_dims(words.as_ref(), opts.max_rank, var.value.dims)) {
+                var.value.dims.push_back(1u);
+                var.value.dims.push_back(1u);
+            }
+            var.value.data = keel::move(meta_var.value.data);
+            return var;
+        }
+
+        var.value.dims.push_back(1u);
+        var.value.dims.push_back(1u);
+        var.value.composite->field_names.push_back(String::from("__opaque_data", alloc));
+        var.value.composite->items.push_back(keel::move(meta_var.value));
+        return var;
+    }
+
     // 2. Dimensions Array
     auto dims_tag_res = ir.read_tag();
     if (!dims_tag_res.is_ok()) return dims_tag_res.error();
@@ -959,6 +1019,14 @@ public:
         } else if (n_elems > 0) {
             return ErrorCode::InvalidData;
         }
+    } else if (array_class == kMxFunctionClass) {
+        KEEL_TRY_ASSIGN(MatVar fn_inner, decode_mat5_matrix(ir, opts, alloc, depth + 1u));
+        var.value = keel::move(fn_inner.value);
+        var.value.kind = MatClass::Object;
+        if (var.value.composite == nullptr) {
+            var.value.composite = make_unique_in<MatComposite>(alloc, alloc);
+        }
+        var.value.composite->class_name = String::from("function_handle", alloc);
     } else {
         MatClass kind = MatClass::Double;
         if (is_logical) {
@@ -1822,7 +1890,9 @@ inline constexpr usize kMat7TocCompressedChunkBytes = 256u;
 [[nodiscard]] Optional<MatClass> mx_class_to_mat_class(u8 array_class, bool is_logical) noexcept {
     if (array_class == kMxCellClass) return MatClass::Cell;
     if (array_class == kMxStructClass) return MatClass::Struct;
-    if (array_class == kMxObjectClass) return MatClass::Object;
+    if (array_class == kMxObjectClass || array_class == kMxFunctionClass || array_class == kMxOpaqueClass) {
+        return MatClass::Object;
+    }
     if (array_class == kMxSparseClass) return MatClass::Sparse;
     if (array_class == kMxCharClass) return MatClass::Char;
     if (is_logical) {
@@ -1934,6 +2004,35 @@ enum class HeaderParseStatus : u8 {
     if (!kind_opt.has_value()) {
         out_err = ErrorCode::InvalidData;
         return HeaderParseStatus::Error;
+    }
+
+    if (array_class == kMxOpaqueClass) {
+        u32 name_type = 0u, name_bc = 0u;
+        const u8* name_payload = nullptr;
+        if (const auto st = next_subtag(name_type, name_bc, name_payload); st != HeaderParseStatus::Ok) return st;
+        out.name.clear();
+        if (name_bc > 0u && name_payload != nullptr) {
+            out.name = String::from(StringRef(reinterpret_cast<const char*>(name_payload), name_bc), alloc);
+            while (!out.name.empty() && out.name.back() == '\0') out.name.pop_back();
+        }
+        u32 sys_type = 0u, sys_bc = 0u;
+        const u8* sys_payload = nullptr;
+        if (const auto st = next_subtag(sys_type, sys_bc, sys_payload); st != HeaderParseStatus::Ok) return st;
+        u32 cname_type = 0u, cname_bc = 0u;
+        const u8* cname_payload = nullptr;
+        if (const auto st = next_subtag(cname_type, cname_bc, cname_payload); st != HeaderParseStatus::Ok) return st;
+        out.class_name.clear();
+        if (cname_bc > 0u && cname_payload != nullptr) {
+            out.class_name = String::from(StringRef(reinterpret_cast<const char*>(cname_payload), cname_bc), alloc);
+            while (!out.class_name.empty() && out.class_name.back() == '\0') out.class_name.pop_back();
+        }
+        out.kind = MatClass::Object;
+        out.is_complex = false;
+        out.dims.clear();
+        out.dims.push_back(1u);
+        out.dims.push_back(1u);
+        out.approx_uncompressed_bytes = (full_matrix_bc > cur) ? (full_matrix_bc - cur) : 0u;
+        return HeaderParseStatus::Ok;
     }
 
     // 2. Dimensions Array
@@ -2361,6 +2460,11 @@ Result<MatToc> read_toc(const ByteReader& reader, const MatReadOptions& opts, Al
         if ((hdr128[126] == as<u8>('I') && hdr128[127] == as<u8>('M')) ||
             (hdr128[126] == as<u8>('M') && hdr128[127] == as<u8>('I'))) {
             const bool is_be = (hdr128[126] == as<u8>('M') && hdr128[127] == as<u8>('I'));
+            const u64 raw_subsys = is_be ? read_be64(hdr128 + 116u) : read_le64(hdr128 + 116u);
+            const u64 subsys_off =
+                (raw_subsys >= 128ULL && raw_subsys < file_len && raw_subsys != 0x2020202020202020ULL)
+                    ? raw_subsys
+                    : 0ULL;
 
             MatToc toc(dst_alloc);
             toc.big_endian = is_be;
@@ -2377,6 +2481,10 @@ Result<MatToc> read_toc(const ByteReader& reader, const MatReadOptions& opts, Al
                 KEEL_TRY_ASSIGN(StreamMat5TopTag top, read_mat5_top_tag_stream(reader, pos, file_len, is_be));
                 if (top.type == kMiCompressed) {
                     toc.version = MatVersion::V7;
+                }
+                if (subsys_off != 0ULL && pos == subsys_off) {
+                    pos = top.next_pos;
+                    continue;
                 }
                 if (top.type == kMiCompressed || top.type == kMiMatrix) {
                     KEEL_TRY_ASSIGN(MatVarTocEntry entry,
@@ -2427,8 +2535,38 @@ Result<MatVar> read_variable(const ByteReader& reader, const MatToc& toc, const 
         if (mf.vars.empty()) return ErrorCode::NotFound;
         return keel::move(mf.vars[0]);
     }
-    return decode_mat5_single_record(reader, entry.file_offset, entry.byte_len, toc.big_endian,
-                                     entry.name.as_ref(), opts, dst_alloc);
+    KEEL_TRY_ASSIGN(MatVar var,
+                    decode_mat5_single_record(reader, entry.file_offset, entry.byte_len, toc.big_endian,
+                                              entry.name.as_ref(), opts, dst_alloc));
+    if (reader.size() >= 128u) {
+        u8 hdr128[128] = {};
+        if (reader.read_exact(0u, MutByteRef(hdr128, 128u)).is_ok()) {
+            const u64 raw_subsys = toc.big_endian ? read_be64(hdr128 + 116u) : read_le64(hdr128 + 116u);
+            if (raw_subsys >= 128ULL && raw_subsys < reader.size() && raw_subsys != 0x2020202020202020ULL) {
+                if (auto top_sub = read_mat5_top_tag_stream(reader, raw_subsys, reader.size(), toc.big_endian);
+                    top_sub.is_ok()) {
+                    ArenaTemp scratch = get_scratch(dst_alloc);
+                    if (auto sub_var = decode_mat5_single_record(
+                            reader, raw_subsys, top_sub->next_pos - raw_subsys, toc.big_endian,
+                            StringRef{}, opts, scratch.allocator());
+                        sub_var.is_ok()) {
+                        const MatArray* fw_cells = nullptr;
+                        if (sub_var->value.kind == MatClass::Cell) {
+                            fw_cells = &sub_var->value;
+                        } else if (const auto mcos_f = sub_var->value.field("MCOS"); mcos_f.has_value() &&
+                                   mcos_f->kind == MatClass::Cell) {
+                            fw_cells = &(*mcos_f);
+                        }
+                        if (fw_cells != nullptr) {
+                            detail::resolve_mcos_tree(var.value, *fw_cells, toc.big_endian,
+                                                      opts.max_nesting_depth, dst_alloc);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return var;
 }
 
 Result<MatVar> read_variable(const ByteReader& reader, StringRef name, const MatReadOptions& opts,
@@ -2474,6 +2612,11 @@ Result<MatFile> decode(ByteRef bytes, const MatReadOptions& opts, Allocator* all
         ((bytes[126] == as<u8>('I') && bytes[127] == as<u8>('M')) ||
          (bytes[126] == as<u8>('M') && bytes[127] == as<u8>('I')))) {
         const bool is_be = (bytes[126] == as<u8>('M') && bytes[127] == as<u8>('I'));
+        const u64 raw_subsys = is_be ? read_be64(bytes.data() + 116u) : read_le64(bytes.data() + 116u);
+        const u64 subsys_off =
+            (raw_subsys >= 128ULL && raw_subsys < as<u64>(bytes.size()) && raw_subsys != 0x2020202020202020ULL)
+                ? raw_subsys
+                : 0ULL;
 
         MatFile file(dst_alloc);
         file.big_endian = is_be;
@@ -2484,16 +2627,23 @@ Result<MatFile> decode(ByteRef bytes, const MatReadOptions& opts, Allocator* all
             file.header_text = String::from(StringRef(reinterpret_cast<const char*>(bytes.data()), hlen), dst_alloc);
         }
 
+        ArenaTemp subsys_scratch = get_scratch(dst_alloc);
+        Optional<MatVar> subsys_holder;
+
         MatReader mr(bytes.data() + 128, bytes.size() - 128, is_be);
         while (!mr.eof()) {
             if (mr.remaining() < 8) break;
+            const u64 rec_file_off = 128ULL + as<u64>(bytes.size() - 128u - mr.remaining());
+            const bool is_subsys_rec = (subsys_off != 0ULL && rec_file_off == subsys_off);
+            Allocator* rec_alloc = is_subsys_rec ? subsys_scratch.allocator() : dst_alloc;
+
             auto tag_res = mr.read_tag();
             if (!tag_res.is_ok()) return tag_res.error();
             const MatTag tag = tag_res.value();
 
             if (tag.type == kMiCompressed) {
                 file.version = MatVersion::V7;
-                ArenaTemp scratch = get_scratch(dst_alloc);
+                ArenaTemp scratch = get_scratch(rec_alloc);
                 keel::compress::InflateOptions iopts;
                 iopts.max_output_bytes = opts.max_decompress_bytes;
                 const usize cap_bound = (opts.max_decompress_bytes > 0u)
@@ -2508,17 +2658,37 @@ Result<MatFile> decode(ByteRef bytes, const MatReadOptions& opts, Allocator* all
                 MatReader decomp_reader(buf.data(), buf.size(), is_be);
                 while (!decomp_reader.eof()) {
                     if (decomp_reader.remaining() < 8) break;
-                    auto item_res = decode_mat5_matrix(decomp_reader, opts, dst_alloc, 0);
+                    auto item_res = decode_mat5_matrix(decomp_reader, opts, rec_alloc, 0);
                     if (!item_res.is_ok()) return item_res.error();
-                    if (!item_res.value().name.empty()) {
+                    if (is_subsys_rec) {
+                        subsys_holder = keel::move(item_res.value());
+                    } else if (!item_res.value().name.empty()) {
                         file.vars.push_back(keel::move(item_res.value()));
                     }
                 }
             } else if (tag.type == kMiMatrix) {
-                auto item_res = decode_mat5_matrix_payload(tag.payload, tag.byte_count, is_be, opts, dst_alloc, 0);
+                auto item_res = decode_mat5_matrix_payload(tag.payload, tag.byte_count, is_be, opts, rec_alloc, 0);
                 if (!item_res.is_ok()) return item_res.error();
-                if (!item_res.value().name.empty()) {
+                if (is_subsys_rec) {
+                    subsys_holder = keel::move(item_res.value());
+                } else if (!item_res.value().name.empty()) {
                     file.vars.push_back(keel::move(item_res.value()));
+                }
+            }
+        }
+
+        if (subsys_holder.has_value()) {
+            const MatArray* fw_cells = nullptr;
+            if (subsys_holder->value.kind == MatClass::Cell) {
+                fw_cells = &subsys_holder->value;
+            } else if (const auto mcos_f = subsys_holder->value.field("MCOS");
+                       mcos_f.has_value() && mcos_f->kind == MatClass::Cell) {
+                fw_cells = &(*mcos_f);
+            }
+            if (fw_cells != nullptr) {
+                for (usize vi = 0u; vi < file.vars.size(); ++vi) {
+                    detail::resolve_mcos_tree(file.vars[vi].value, *fw_cells, is_be,
+                                              opts.max_nesting_depth, dst_alloc);
                 }
             }
         }

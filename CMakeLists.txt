@@ -6,57 +6,75 @@ option(KEEL_MATFILE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors in kee
 option(KEEL_MATFILE_BUILD_TESTS "Build keel_matfile unit tests and header purity checks" ${PROJECT_IS_TOP_LEVEL})
 
 if(NOT TARGET keel::keel)
-    find_package(keel QUIET CONFIG)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../keel/CMakeLists.txt")
+        if(KEEL_MATFILE_NO_EXCEPTIONS_RTTI)
+            set(KEEL_NO_EXCEPTIONS_RTTI ON CACHE BOOL "" FORCE)
+        endif()
+        set(KEEL_BUILD_TESTS OFF)
+        set(KEEL_BUILD_BENCHMARKS OFF)
+        add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../keel" "${CMAKE_CURRENT_BINARY_DIR}/_sib_keel" EXCLUDE_FROM_ALL)
+    else()
+        find_package(keel QUIET CONFIG)
+    endif()
 endif()
 if(NOT TARGET keel::keel)
     include(FetchContent)
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../keel/CMakeLists.txt" AND NOT DEFINED FETCHCONTENT_SOURCE_DIR_KEEL)
-        set(FETCHCONTENT_SOURCE_DIR_KEEL "${CMAKE_CURRENT_SOURCE_DIR}/../keel" CACHE PATH "Local keel checkout")
-    endif()
     if(KEEL_MATFILE_NO_EXCEPTIONS_RTTI)
         set(KEEL_NO_EXCEPTIONS_RTTI ON CACHE BOOL "" FORCE)
     endif()
     FetchContent_Declare(
         keel
         GIT_REPOSITORY https://github.com/keelcpp/keel.git
-        GIT_TAG        9a08c7cab496943545b5b0849547a8dc63305535
+        GIT_TAG        main
     )
     FetchContent_MakeAvailable(keel)
 endif()
 
 if(NOT TARGET keel::compress)
-    find_package(keel_compress QUIET CONFIG)
-    if(TARGET keel::keel_compress AND NOT TARGET keel::compress)
-        add_library(keel::compress ALIAS keel::keel_compress)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../compress/CMakeLists.txt")
+        if(KEEL_MATFILE_NO_EXCEPTIONS_RTTI)
+            set(KEEL_COMPRESS_NO_EXCEPTIONS_RTTI ON CACHE BOOL "" FORCE)
+        endif()
+        set(KEEL_COMPRESS_BUILD_TESTS OFF)
+        set(KEEL_COMPRESS_BUILD_BENCHMARKS OFF)
+        add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../compress" "${CMAKE_CURRENT_BINARY_DIR}/_sib_compress" EXCLUDE_FROM_ALL)
+    else()
+        find_package(keel_compress QUIET CONFIG)
+        if(TARGET keel::keel_compress AND NOT TARGET keel::compress)
+            add_library(keel::compress ALIAS keel::keel_compress)
+        endif()
     endif()
 endif()
 if(NOT TARGET keel::compress)
     include(FetchContent)
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../compress/CMakeLists.txt" AND NOT DEFINED FETCHCONTENT_SOURCE_DIR_KEEL_COMPRESS)
-        set(FETCHCONTENT_SOURCE_DIR_KEEL_COMPRESS "${CMAKE_CURRENT_SOURCE_DIR}/../compress" CACHE PATH "Local keel_compress checkout")
-    endif()
     if(KEEL_MATFILE_NO_EXCEPTIONS_RTTI)
         set(KEEL_COMPRESS_NO_EXCEPTIONS_RTTI ON CACHE BOOL "" FORCE)
     endif()
     FetchContent_Declare(
         keel_compress
         GIT_REPOSITORY https://github.com/keelcpp/compress.git
-        GIT_TAG        2e821b082a5b7694d65714ae9118f0d7594fbdc8
+        GIT_TAG        main
     )
     FetchContent_MakeAvailable(keel_compress)
 endif()
 
 if(NOT TARGET keel::hdf5)
-    find_package(keel_hdf5 QUIET CONFIG)
-    if(TARGET keel::keel_hdf5 AND NOT TARGET keel::hdf5)
-        add_library(keel::hdf5 ALIAS keel::keel_hdf5)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../hdf5/CMakeLists.txt")
+        if(KEEL_MATFILE_NO_EXCEPTIONS_RTTI)
+            set(KEEL_HDF5_NO_EXCEPTIONS_RTTI ON CACHE BOOL "" FORCE)
+        endif()
+        set(KEEL_HDF5_BUILD_TESTS OFF)
+        set(KEEL_HDF5_BUILD_BENCHMARKS OFF)
+        add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../hdf5" "${CMAKE_CURRENT_BINARY_DIR}/_sib_hdf5" EXCLUDE_FROM_ALL)
+    else()
+        find_package(keel_hdf5 QUIET CONFIG)
+        if(TARGET keel::keel_hdf5 AND NOT TARGET keel::hdf5)
+            add_library(keel::hdf5 ALIAS keel::keel_hdf5)
+        endif()
     endif()
 endif()
 if(NOT TARGET keel::hdf5)
     include(FetchContent)
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../hdf5/CMakeLists.txt" AND NOT DEFINED FETCHCONTENT_SOURCE_DIR_KEEL_HDF5)
-        set(FETCHCONTENT_SOURCE_DIR_KEEL_HDF5 "${CMAKE_CURRENT_SOURCE_DIR}/../hdf5" CACHE PATH "Local keel_hdf5 checkout")
-    endif()
     if(KEEL_MATFILE_NO_EXCEPTIONS_RTTI)
         set(KEEL_HDF5_NO_EXCEPTIONS_RTTI ON CACHE BOOL "" FORCE)
     endif()
@@ -64,13 +82,14 @@ if(NOT TARGET keel::hdf5)
     FetchContent_Declare(
         keel_hdf5
         GIT_REPOSITORY https://github.com/keelcpp/hdf5.git
-        GIT_TAG        d1b2f990f6aab5bf097b316f0de269cabb4ad4df
+        GIT_TAG        main
     )
     FetchContent_MakeAvailable(keel_hdf5)
 endif()
 
 add_library(keel_matfile STATIC
     src/mat.cpp
+    src/mat_mcos.cpp
     src/mat_v73.cpp
 )
 add_library(keel::matfile ALIAS keel_matfile)

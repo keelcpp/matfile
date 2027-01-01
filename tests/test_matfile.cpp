@@ -1,5 +1,6 @@
 #include "keel/matfile.h"
 
+#include "keel/bits.h"
 #include "keel/format.h"
 #include "keel/fs.h"
 #include "keel/math.h"
@@ -1030,6 +1031,230 @@ void test_toc_and_selective_variable_reader() {
     }
 }
 
+void test_mcos_subsystem_and_cyclic_handles() {
+    using namespace keel;
+    using namespace keel::matfile;
+
+    // Build an authentic MAT5 binary buffer containing:
+    //   1. Top-level variable `hgM_070000` (struct with field `GraphicsObjects` = mxOPAQUE_CLASS MCOS ref to Figure #1)
+    //   2. Subsystem record at header offset 116..123 containing `MCOS` = mxOPAQUE_CLASS `FileWrapper__` cell array
+    //      where Figure #1 (`matlab.ui.Figure`) has `Name = "Demo"` and `Children = Axes #2`,
+    //      and Axes #2 (`matlab.graphics.axis.Axes`) has `XLim = [0, 10]` and cyclic `Parent = Figure #1`!
+    auto append_u32 = [](Array<u8>& b, u32 v) {
+        u8 t[4];
+        write_le32(t, v);
+        b.append(ByteRef(t, 4u));
+    };
+    auto append_u64 = [](Array<u8>& b, u64 v) {
+        u8 t[8];
+        write_le64(t, v);
+        b.append(ByteRef(t, 8u));
+    };
+    auto pad8 = [](Array<u8>& b) {
+        while ((b.size() & 7u) != 0u) b.push_back(0u);
+    };
+    auto write_tag_bytes = [&](Array<u8>& b, u32 dtype, ByteRef payload) {
+        append_u32(b, dtype);
+        append_u32(b, as<u32>(payload.size()));
+        b.append(payload);
+        pad8(b);
+    };
+    auto make_opaque_matrix = [&](StringRef var_name, StringRef sys_name, StringRef cls_name, ByteRef inner_matrix) {
+        Array<u8> body;
+        u8 flags[8] = {17u, 0u, 0u, 0u, 0u, 0u, 0u, 0u}; // kMxOpaqueClass = 17
+        write_tag_bytes(body, 6u, ByteRef(flags, 8u));   // miUINT32 flags
+        write_tag_bytes(body, 1u, ByteRef(reinterpret_cast<const u8*>(var_name.data()), var_name.size()));
+        write_tag_bytes(body, 1u, ByteRef(reinterpret_cast<const u8*>(sys_name.data()), sys_name.size()));
+        write_tag_bytes(body, 1u, ByteRef(reinterpret_cast<const u8*>(cls_name.data()), cls_name.size()));
+        body.append(inner_matrix);
+
+        Array<u8> mat;
+        append_u32(mat, 14u); // miMATRIX
+        append_u32(mat, as<u32>(body.size()));
+        mat.append(body.as_ref());
+        return mat;
+    };
+    auto encode_single_mat5_element = [&](StringRef nm, MatArray&& val) {
+        MatVar mv(String::from(nm), keel::move(val));
+        MatWriteOptions wo{};
+        wo.version = MatVersion::V6;
+        auto enc = encode(ArrayRef<MatVar>(&mv, 1u), wo);
+        CHECK(enc.is_ok() && enc->size() > 128u);
+        Array<u8> elem;
+        if (enc.is_ok() && enc->size() > 128u) {
+            elem.append(enc->as_ref().slice(128u));
+        }
+        return elem;
+    };
+
+    // Build MCOS metadata blob `cell[0]` (v3, 7 strings, 2 classes, 2 objects with cyclic Parent)
+    // Strings (1..7):
+    //   1: "matlab.ui"
+    //   2: "Figure"
+    //   3: "matlab.graphics.axis"
+    //   4: "Axes"
+    //   5: "Name"
+    //   6: "Children"
+    //   7: "Parent"
+    //   8: "XLim"
+    //   9: "DemoFig"
+    Array<u8> meta;
+    append_u32(meta, 3u); // version = 3
+    append_u32(meta, 9u); // num_strings = 9
+    const usize offs_pos = meta.size();
+    for (usize i = 0u; i < 8u; ++i) append_u64(meta, 0ULL); // placeholder 8 u64 offsets (bytes 8..71)
+
+    const StringRef strs[9] = {
+        "matlab.ui", "Figure", "matlab.graphics.axis", "Axes",
+        "Name", "Children", "Parent", "XLim", "DemoFig"
+    };
+    for (usize i = 0u; i < 9u; ++i) {
+        meta.append(ByteRef(reinterpret_cast<const u8*>(strs[i].data()), strs[i].size()));
+        meta.push_back(0u);
+    }
+    pad8(meta);
+    const u64 off0_classes = as<u64>(meta.size());
+
+    // Region 1: Class table (index 0 dummy + class 1 Figure + class 2 Axes, 16B each)
+    for (usize k = 0u; k < 4u; ++k) append_u32(meta, 0u); // class 0
+    append_u32(meta, 1u); append_u32(meta, 2u); append_u32(meta, 0u); append_u32(meta, 0u); // class 1: matlab.ui.Figure
+    append_u32(meta, 3u); append_u32(meta, 4u); append_u32(meta, 0u); append_u32(meta, 0u); // class 2: matlab.graphics.axis.Axes
+    const u64 off1_save_props = as<u64>(meta.size());
+
+    // Region 2: Saved props (empty dummy block 0)
+    append_u32(meta, 0u); append_u32(meta, 0u);
+    const u64 off2_objects = as<u64>(meta.size());
+
+    // Region 3: Object table (index 0 dummy + obj 1 Figure + obj 2 Axes, 24B each)
+    for (usize k = 0u; k < 6u; ++k) append_u32(meta, 0u); // obj 0
+    append_u32(meta, 1u); append_u32(meta, 0u); append_u32(meta, 0u); append_u32(meta, 0u); append_u32(meta, 1u); append_u32(meta, 0u); // obj 1 -> normal_props 1
+    append_u32(meta, 2u); append_u32(meta, 0u); append_u32(meta, 0u); append_u32(meta, 0u); append_u32(meta, 2u); append_u32(meta, 0u); // obj 2 -> normal_props 2
+    const u64 off3_norm_props = as<u64>(meta.size());
+
+    // Region 4: Normal property blocks
+    // Block 0 (dummy): count = 0 + pad
+    append_u32(meta, 0u); append_u32(meta, 0u);
+    // Block 1 (Figure #1): Name = string #9 ("DemoFig", flags=0), Children = cell[2 + 0] (Axes #2 handle, flags=1)
+    append_u32(meta, 2u);
+    append_u32(meta, 5u); append_u32(meta, 0u); append_u32(meta, 9u); // Name -> "DemoFig"
+    append_u32(meta, 6u); append_u32(meta, 1u); append_u32(meta, 0u); // Children -> cell[2]
+    pad8(meta);
+    // Block 2 (Axes #2): Parent = cell[2 + 1] (cyclic Figure #1 handle, flags=1), XLim = cell[2 + 2] ([0, 10], flags=1)
+    append_u32(meta, 2u);
+    append_u32(meta, 7u); append_u32(meta, 1u); append_u32(meta, 1u); // Parent -> cell[3] (cyclic!)
+    append_u32(meta, 8u); append_u32(meta, 1u); append_u32(meta, 2u); // XLim -> cell[4]
+    pad8(meta);
+    const u64 off4_dyn_props = as<u64>(meta.size());
+
+    // Region 5..7 empty
+    append_u32(meta, 0u); append_u32(meta, 0u);
+    const u64 off_end = as<u64>(meta.size());
+
+    const u64 hdr_offs[8] = {
+        off0_classes, off1_save_props, off2_objects, off3_norm_props,
+        off4_dyn_props, off_end, off_end, off_end
+    };
+    for (usize i = 0u; i < 8u; ++i) {
+        write_le64(meta.data() + offs_pos + i * 8u, hdr_offs[i]);
+    }
+
+    auto make_ref_u32_array = [&](u32 obj_id, u32 cls_id) {
+        const usize d61[2] = {6u, 1u};
+        MatArray arr = MatArray::make_dense(MatClass::Uint32, ArrayRef<usize>(d61, 2u));
+        const u32 words[6] = {0xDD000000u, 2u, 1u, 1u, obj_id, cls_id};
+        mem_copy(arr.data.data(), words, sizeof(words));
+        return arr;
+    };
+
+    // Build nested opaque elements for cell[2] (Axes #2) and cell[3] (Figure #1) via decode
+    const Array<u8> axes_ref_elem = encode_single_mat5_element("", make_ref_u32_array(2u, 2u));
+    const Array<u8> axes_opaque = make_opaque_matrix("", "MCOS", "matlab.graphics.axis.Axes", axes_ref_elem.as_ref());
+    const Array<u8> fig_ref_elem = encode_single_mat5_element("GraphicsObjects", make_ref_u32_array(1u, 1u));
+    const Array<u8> fig_opaque = make_opaque_matrix("GraphicsObjects", "MCOS", "matlab.ui.Figure", fig_ref_elem.as_ref());
+    const Array<u8> fig_parent_opaque = make_opaque_matrix("", "MCOS", "matlab.ui.Figure",
+                                                           encode_single_mat5_element("", make_ref_u32_array(1u, 1u)).as_ref());
+
+    // Build FileWrapper__ cell array manually in MAT5
+    Array<u8> fw_cell_body;
+    {
+        const u8 cflags[8] = {1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u}; // kMxCellClass = 1
+        write_tag_bytes(fw_cell_body, 6u, ByteRef(cflags, 8u));
+        u8 cdims[8];
+        write_le32(cdims, 5u);
+        write_le32(cdims + 4u, 1u);
+        write_tag_bytes(fw_cell_body, 5u, ByteRef(cdims, 8u)); // 5x1 cell
+        write_tag_bytes(fw_cell_body, 1u, ByteRef{});          // unnamed
+
+        const usize meta_dims[2] = {meta.size(), 1u};
+        MatArray c0_arr = MatArray::make_dense(MatClass::Uint8, ArrayRef<usize>(meta_dims, 2u));
+        mem_copy(c0_arr.data.data(), meta.data(), meta.size());
+        fw_cell_body.append(encode_single_mat5_element("", keel::move(c0_arr)).as_ref());
+
+        const usize zdims[2] = {0u, 0u};
+        fw_cell_body.append(encode_single_mat5_element("", MatArray::make_dense(MatClass::Double, ArrayRef<usize>(zdims, 2u))).as_ref());
+        fw_cell_body.append(axes_opaque.as_ref());       // cell[2]: val_idx 0 -> Axes #2
+        fw_cell_body.append(fig_parent_opaque.as_ref()); // cell[3]: val_idx 1 -> cyclic Figure #1
+        const usize d12[2] = {1u, 2u};
+        const f64 xlim_vals[2] = {0.0, 10.0};
+        fw_cell_body.append(encode_single_mat5_element("", MatArray::from_f64(ArrayRef<usize>(d12, 2u), ArrayRef<f64>(xlim_vals, 2u))).as_ref());
+    }
+    Array<u8> fw_cell_mat;
+    append_u32(fw_cell_mat, 14u);
+    append_u32(fw_cell_mat, as<u32>(fw_cell_body.size()));
+    fw_cell_mat.append(fw_cell_body.as_ref());
+
+    const Array<u8> subsys_mcos_opaque = make_opaque_matrix("MCOS", "MCOS", "FileWrapper__", fw_cell_mat.as_ref());
+
+    // Assemble complete MAT5 file: 128-byte header + top-level `fig` opaque var + subsystem record
+    Array<u8> full_mat(128u, as<u8>(' '));
+    const StringRef hdr_txt = "MATLAB 5.0 MAT-file, MCOS test";
+    mem_copy(full_mat.data(), hdr_txt.data(), hdr_txt.size());
+    write_le16(full_mat.data() + 124u, 0x0100u);
+    full_mat[126] = as<u8>('I');
+    full_mat[127] = as<u8>('M');
+
+    full_mat.append(fig_opaque.as_ref());
+    const u64 subsys_offset = as<u64>(full_mat.size());
+    write_le64(full_mat.data() + 116u, subsys_offset);
+    full_mat.append(subsys_mcos_opaque.as_ref());
+
+    // 1. TOC must list only `GraphicsObjects` (skipping the internal subsystem record!)
+    auto toc_res = decode_toc(full_mat.as_ref());
+    CHECK(toc_res.is_ok() && toc_res->vars.size() == 1u);
+    if (toc_res.is_ok() && !toc_res->vars.empty()) {
+        CHECK(toc_res->vars[0].name == "GraphicsObjects");
+        CHECK(toc_res->vars[0].kind == MatClass::Object);
+        CHECK(toc_res->vars[0].class_name == "matlab.ui.Figure");
+    }
+
+    // 2. Full decode must expand Figure -> Axes -> XLim and break the Parent cycle cleanly
+    auto mf_res = decode(full_mat.as_ref());
+    CHECK(mf_res.is_ok() && mf_res->vars.size() == 1u);
+    if (mf_res.is_ok() && !mf_res->vars.empty()) {
+        const MatArray& fig = mf_res->vars[0].value;
+        CHECK(fig.kind == MatClass::Object && fig.object_class_name() == "matlab.ui.Figure");
+        const auto name_f = fig.field("Name");
+        CHECK(name_f.has_value() && name_f->to_utf8() == "DemoFig");
+        const auto kids_f = fig.field("Children");
+        CHECK(kids_f.has_value() && kids_f->kind == MatClass::Object &&
+              kids_f->object_class_name() == "matlab.graphics.axis.Axes");
+        if (kids_f.has_value()) {
+            const auto xlim_f = kids_f->field("XLim");
+            CHECK(xlim_f.has_value() && xlim_f->numel() == 2u &&
+                  xlim_f->as_f64()[0] == 0.0 && xlim_f->as_f64()[1] == 10.0);
+            const auto parent_f = kids_f->field("Parent");
+            CHECK(parent_f.has_value() && parent_f->find_field("__mcos_cyclic_id").has_value());
+        }
+    }
+
+    // 3. Selective variable decode must also resolve MCOS via subsystem offset
+    auto sel_res = decode_variable(full_mat.as_ref(), "GraphicsObjects");
+    CHECK(sel_res.is_ok());
+    if (sel_res.is_ok()) {
+        CHECK(sel_res->value.field("Name").has_value() && sel_res->value.field("Name")->to_utf8() == "DemoFig");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1051,6 +1276,7 @@ int main(int argc, char** argv) {
     test_big_endian_and_file_io();
     test_malformed_and_safety_guards();
     test_toc_and_selective_variable_reader();
+    test_mcos_subsystem_and_cyclic_handles();
 
     if (g_failures == 0) {
         keel::println("All keel::matfile tests passed.");

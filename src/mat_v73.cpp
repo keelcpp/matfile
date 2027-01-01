@@ -1,5 +1,7 @@
 #include "keel/matfile.h"
 
+#include "mat_mcos.hpp"
+
 #include "keel/arena.h"
 #include "keel/fs.h"
 #include "keel/hdf5.h"
@@ -803,6 +805,27 @@ struct Mat73ReadCtx {
         return out;
     }
 
+    // 4b. MAT v7.3 MCOS reference dataset (`MATLAB_object_decode` on numeric `uint32` dataset)
+    if (is_object && dt.kind == hdf5::TypeClass::FixedPoint) {
+        KEEL_TRY_ASSIGN(Array<u8> raw_u32, ds.read_all(hdf5::Datatype::uint32(), ctx.alloc));
+        out.kind = MatClass::Object;
+        out.composite = make_unique_in<MatComposite>(ctx.alloc, ctx.alloc);
+        if (cls_attr.has_value()) {
+            out.composite->class_name = String::from(cls_attr->as_ref(), ctx.alloc);
+        }
+        if (raw_u32.size() >= 24u && (raw_u32.size() & 3u) == 0u) {
+            const usize wcount = raw_u32.size() / 4u;
+            Array<u32> words(wcount, 0u, scratch.allocator());
+            mem_copy(words.data(), raw_u32.data(), raw_u32.size());
+            Array<usize> mcos_dims(ctx.alloc);
+            if (parse_mcos_ref_dims(words.as_ref(), ctx.opts.max_rank, mcos_dims)) {
+                out.dims = keel::move(mcos_dims);
+            }
+        }
+        out.data = keel::move(raw_u32);
+        return out;
+    }
+
     // 5. Real numeric, Logical (`uint8`), or Char (`uint16`)
     const usize elem_sz = class_element_bytes(out.kind);
     usize plane_bytes = 0u;
@@ -1016,6 +1039,20 @@ struct Mat73ReadCtx {
             KEEL_TRY_ASSIGN(hdf5::Group grp, root.open_group(vname));
             KEEL_TRY_ASSIGN(MatArray val, read_mat73_group(ctx, grp, 0u));
             out.vars.push_back(MatVar(String::from(vname, dst_alloc), keel::move(val)));
+        }
+    }
+
+    if (root.exists("#subsystem#")) {
+        if (auto sub_grp = root.open_group("#subsystem#"); sub_grp.is_ok() && sub_grp->exists("MCOS")) {
+            if (auto mcos_ds = sub_grp->open_dataset("MCOS"); mcos_ds.is_ok()) {
+                Mat73ReadCtx sctx{h5f, opts, tmp_arena, tmp_arena.allocator()};
+                if (auto fw_cells = read_mat73_dataset(sctx, *mcos_ds, 0u);
+                    fw_cells.is_ok() && fw_cells->kind == MatClass::Cell) {
+                    for (usize vi = 0u; vi < out.vars.size(); ++vi) {
+                        resolve_mcos_tree(out.vars[vi].value, *fw_cells, false, opts.max_nesting_depth, dst_alloc);
+                    }
+                }
+            }
         }
     }
     return out;
@@ -1306,17 +1343,29 @@ void extract_mat73_header_text(ByteRef header_prefix, String& out_hdr, Allocator
     Arena tmp_arena(kMat73ArenaReserveBytes);
     Mat73ReadCtx ctx{h5f, opts, tmp_arena, dst_alloc};
     KEEL_TRY_ASSIGN(hdf5::ObjectInfo oi, root.child_object_info(name));
+    MatArray val(dst_alloc);
     if (oi.type == hdf5::ObjectType::Dataset) {
         KEEL_TRY_ASSIGN(hdf5::Dataset ds, root.open_dataset(name));
-        KEEL_TRY_ASSIGN(MatArray val, read_mat73_dataset(ctx, ds, 0u));
-        return MatVar(String::from(name, dst_alloc), keel::move(val));
-    }
-    if (oi.type == hdf5::ObjectType::Group) {
+        KEEL_TRY_ASSIGN(val, read_mat73_dataset(ctx, ds, 0u));
+    } else if (oi.type == hdf5::ObjectType::Group) {
         KEEL_TRY_ASSIGN(hdf5::Group grp, root.open_group(name));
-        KEEL_TRY_ASSIGN(MatArray val, read_mat73_group(ctx, grp, 0u));
-        return MatVar(String::from(name, dst_alloc), keel::move(val));
+        KEEL_TRY_ASSIGN(val, read_mat73_group(ctx, grp, 0u));
+    } else {
+        return Error{ErrorCode::InvalidData, 0};
     }
-    return Error{ErrorCode::InvalidData, 0};
+
+    if (root.exists("#subsystem#")) {
+        if (auto sub_grp = root.open_group("#subsystem#"); sub_grp.is_ok() && sub_grp->exists("MCOS")) {
+            if (auto mcos_ds = sub_grp->open_dataset("MCOS"); mcos_ds.is_ok()) {
+                Mat73ReadCtx sctx{h5f, opts, tmp_arena, tmp_arena.allocator()};
+                if (auto fw_cells = read_mat73_dataset(sctx, *mcos_ds, 0u);
+                    fw_cells.is_ok() && fw_cells->kind == MatClass::Cell) {
+                    resolve_mcos_tree(val, *fw_cells, false, opts.max_nesting_depth, dst_alloc);
+                }
+            }
+        }
+    }
+    return MatVar(String::from(name, dst_alloc), keel::move(val));
 }
 
 [[nodiscard]] Result<MatFile> decode_mat73(ByteRef bytes, const MatReadOptions& opts, Allocator* alloc) {
